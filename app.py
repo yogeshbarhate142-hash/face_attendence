@@ -336,11 +336,22 @@ def add_member():
     if len(name) > 100 or len(member_code) > 50:
         return jsonify(error="Name or member code is too long."), 400
     if not face_file or not face_file.filename:
-        return jsonify(error="Face image is required."), 400
+        return jsonify(error="Face camera capture is required."), 400
 
     path = None
     try:
         path = save_image(face_file)
+        # Enrollment uses the same server-side anti-spoof gate as kiosk attendance.
+        try:
+            is_live, antispoof_score = verify_face_liveness(path)
+        except Exception:
+            app.logger.exception("Server-side enrollment liveness model failed")
+            return jsonify(status="liveness_unavailable", liveness_passed=False,
+                           error="Liveness verification is temporarily unavailable. Member was not enrolled."), 503
+        if not is_live:
+            return jsonify(status="liveness_failed", liveness_passed=False,
+                           error="Live-face check failed. Use the camera with one real face in view."), 403
+
         embedding = get_face_embedding(path)
         person_id = str(uuid.uuid4())
         with connect() as c:
@@ -349,15 +360,18 @@ def add_member():
                          VALUES(?,?,?,?,?,?,?,?)""",
                       (person_id, session["org_id"], name, member_code, path,
                        datetime.now(timezone.utc).isoformat(), json.dumps(embedding), MODEL))
-        return jsonify(message="Member enrolled.", member_id=person_id)
+        return jsonify(status="success", liveness_passed=True, message="Live face verified. Member enrolled.",
+                       member_id=person_id, antispoof_score=antispoof_score)
     except sqlite3.IntegrityError:
-        if path and os.path.exists(path):
-            os.remove(path)
         return jsonify(error="That member code is already in use in this organization."), 409
+    except ValueError as exc:
+        return jsonify(error=str(exc)), 400
     except Exception:
+        app.logger.exception("Member enrollment failed")
+        return jsonify(error="Could not enroll face. Use a clear, front-facing image."), 400
+    finally:
         if path and os.path.exists(path):
             os.remove(path)
-        return jsonify(error="Could not enroll face. Use a clear, front-facing image."), 400
 
 # Basic rate limiting for attendance attempts
 ATTENDANCE_ATTEMPTS = defaultdict(list)
