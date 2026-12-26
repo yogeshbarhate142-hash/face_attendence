@@ -1,4 +1,4 @@
-import os, sqlite3, uuid, secrets, hmac
+import os, sqlite3, uuid, secrets, hmac, json, math
 import time
 from collections import defaultdict
 from datetime import datetime, timezone
@@ -44,6 +44,7 @@ def init_db():
         CREATE TABLE IF NOT EXISTS people(
           id TEXT PRIMARY KEY, org_id TEXT NOT NULL, full_name TEXT NOT NULL,
           member_code TEXT NOT NULL, face_path TEXT NOT NULL, created_at TEXT NOT NULL,
+          face_embedding TEXT,
           UNIQUE(org_id, member_code),
           FOREIGN KEY(org_id) REFERENCES organizations(id) ON DELETE CASCADE
         );
@@ -55,6 +56,10 @@ def init_db():
           FOREIGN KEY(org_id) REFERENCES organizations(id) ON DELETE CASCADE
         );
         """)
+        # Backward-compatible migrations for existing installations.
+        people_cols = [row["name"] for row in c.execute("PRAGMA table_info(people)").fetchall()]
+        if "face_embedding" not in people_cols:
+            c.execute("ALTER TABLE people ADD COLUMN face_embedding TEXT")
         cols = [row["name"] for row in c.execute("PRAGMA table_info(attendance)").fetchall()]
         if "event_type" not in cols:
             c.execute("ALTER TABLE attendance ADD COLUMN event_type TEXT NOT NULL DEFAULT 'CHECK_IN'")
@@ -78,15 +83,45 @@ def save_image(upload):
     upload.save(path)
     return path
 
-def validate_face(path):
-    DeepFace.extract_faces(img_path=path, detector_backend="opencv",
-                           enforce_detection=True, align=True)
+# Facenet512's commonly used cosine threshold is 0.30. Keep it configurable
+# because deployments should calibrate it against their own camera conditions.
+FACE_COSINE_THRESHOLD = float(os.getenv("FACE_COSINE_THRESHOLD", "0.30"))
+
+
+def get_face_embedding(path):
+    """Detect one face and create its embedding once using the configured model."""
+    representations = DeepFace.represent(
+        img_path=path, model_name=MODEL, detector_backend="opencv",
+        enforce_detection=True, align=True
+    )
+    if not representations or len(representations) != 1:
+        raise ValueError("Image must contain exactly one detectable face.")
+    embedding = representations[0].get("embedding")
+    if not embedding or not all(math.isfinite(float(v)) for v in embedding):
+        raise ValueError("Could not create a valid face embedding.")
+    return [float(v) for v in embedding]
+
+
+def cosine_distance(left, right):
+    if len(left) != len(right) or not left:
+        return 1.0
+    dot = sum(a * b for a, b in zip(left, right))
+    left_norm = math.sqrt(sum(a * a for a in left))
+    right_norm = math.sqrt(sum(b * b for b in right))
+    if not left_norm or not right_norm:
+        return 1.0
+    return 1.0 - (dot / (left_norm * right_norm))
+
+
+def match_embedding(live_embedding, enrolled_embedding):
+    distance = cosine_distance(live_embedding, enrolled_embedding)
+    return distance <= FACE_COSINE_THRESHOLD, distance
+
 
 def match_face(live_path, enrolled_path):
-    result = DeepFace.verify(img1_path=live_path, img2_path=enrolled_path,
-                             model_name=MODEL, detector_backend="opencv",
-                             enforce_detection=True, anti_spoofing=False)
-    return bool(result.get("verified")), float(result.get("distance", 1.0))
+    # Used by the member-code attendance route. Embeddings avoid repeating
+    # face detection and model inference for the enrolled image.
+    return match_embedding(get_face_embedding(live_path), get_face_embedding(enrolled_path))
 
 @app.get("/")
 def index():
@@ -190,12 +225,14 @@ def add_member():
     path = None
     try:
         path = save_image(face_file)
-        validate_face(path)
+        embedding = get_face_embedding(path)
         person_id = str(uuid.uuid4())
         with connect() as c:
-            c.execute("INSERT INTO people VALUES(?,?,?,?,?,?)",
+            c.execute("""INSERT INTO people
+                         (id,org_id,full_name,member_code,face_path,created_at,face_embedding)
+                         VALUES(?,?,?,?,?,?,?)""",
                       (person_id, session["org_id"], name, member_code, path,
-                       datetime.now(timezone.utc).isoformat()))
+                       datetime.now(timezone.utc).isoformat(), json.dumps(embedding)))
         return jsonify(message="Member enrolled.", member_id=person_id)
     except sqlite3.IntegrityError:
         if path and os.path.exists(path):
@@ -240,14 +277,18 @@ def mark_attendance():
     live_path = None
     try:
         live_path = save_image(face_file)
-        validate_face(live_path)
+        live_embedding = get_face_embedding(live_path)
         with connect() as c:
             person = c.execute("""SELECT p.* FROM people p JOIN organizations o ON o.id=p.org_id
                                   WHERE o.code=? AND p.member_code=?""",
                                (org_code, member_code)).fetchone()
             if not person:
                 return jsonify(error="Organization code or member code not found."), 404
-            matched, distance = match_face(live_path, person["face_path"])
+            enrolled_embedding = json.loads(person["face_embedding"]) if person["face_embedding"] else get_face_embedding(person["face_path"])
+            matched, distance = match_embedding(live_embedding, enrolled_embedding)
+            if not person["face_embedding"]:
+                c.execute("UPDATE people SET face_embedding=? WHERE id=?",
+                          (json.dumps(enrolled_embedding), person["id"]))
             if not matched:
                 return jsonify(error="Face did not match. Please try again."), 401
             now = datetime.now(timezone.utc).isoformat()
@@ -270,13 +311,13 @@ def kiosk_identify():
     live_path = None
     try:
         live_path = save_image(request.files.get("face"))
-        validate_face(live_path)
+        live_embedding = get_face_embedding(live_path)
         with connect() as c:
             org = c.execute("SELECT id FROM organizations WHERE code=?", (org_code,)).fetchone()
             if not org:
                 return jsonify(error="Organization code not recognized."), 404
             people = c.execute(
-                "SELECT id, full_name, member_code, face_path FROM people WHERE org_id=?",
+                "SELECT id, full_name, member_code, face_path, face_embedding FROM people WHERE org_id=?",
                 (org["id"],)
             ).fetchall()
 
@@ -284,13 +325,23 @@ def kiosk_identify():
             return jsonify(error="No members are enrolled for this organization."), 404
 
         matches = []
-        for person in people:
-            try:
-                ok, distance = match_face(live_path, person["face_path"])
-                if ok:
-                    matches.append((distance, person))
-            except Exception:
-                continue
+        # Existing records are upgraded lazily: calculate their embedding once,
+        # persist it, then use fast vector comparisons on all later scans.
+        with connect() as c:
+            for person in people:
+                try:
+                    if person["face_embedding"]:
+                        enrolled_embedding = json.loads(person["face_embedding"])
+                    else:
+                        enrolled_embedding = get_face_embedding(person["face_path"])
+                        c.execute("UPDATE people SET face_embedding=? WHERE id=?",
+                                  (json.dumps(enrolled_embedding), person["id"]))
+                    ok, distance = match_embedding(live_embedding, enrolled_embedding)
+                    if ok:
+                        matches.append((distance, person))
+                except (ValueError, TypeError, json.JSONDecodeError):
+                    # Skip corrupt legacy embeddings; do not fail the whole kiosk scan.
+                    continue
 
         if not matches:
             return jsonify(status="no_match",
