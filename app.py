@@ -543,6 +543,23 @@ def kiosk_identify():
                 ORDER BY marked_at DESC LIMIT 1
             """, (best["id"], org["id"], day_start)).fetchone()
 
+            if events is not None:
+                # A shared kiosk can see the same face in several consecutive
+                # camera frames. Never let an automatic retry turn one arrival
+                # into an immediate check-out.
+                previous_marked = datetime.fromisoformat(events["marked_at"])
+                if previous_marked.tzinfo is None:
+                    previous_marked = previous_marked.replace(tzinfo=IST)
+                elapsed = (now - previous_marked).total_seconds()
+                if elapsed < 60:
+                    return jsonify(
+                        status="duplicate_scan",
+                        liveness_passed=True,
+                        message="Your attendance was just processed. Please step away from the camera.",
+                        member=best["full_name"],
+                        retry_after_seconds=max(1, math.ceil(60 - elapsed))
+                    ), 200
+
             if events is None:
                 event_type = "CHECK_IN"
             elif events["event_type"] == "CHECK_IN":

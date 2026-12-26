@@ -148,3 +148,6 @@ button.calendar-cell:hover{border-color:#a78bfa80;background:#171b2e}
 .enroll-frame.face-good .scan-oval{border-color:#65e6a7;box-shadow:0 0 0 999px #07091222,0 0 18px #65e6a7a0}
 .enroll-frame.face-good .camera-corner{border-color:#65e6a7}
 .enroll-frame.face-good .scan-guide span{color:#8fffc1}
+
+.kiosk-launch{display:inline-block;text-decoration:none;padding:11px 15px;border-radius:9px;font-size:12px;font-weight:700;white-space:nowrap}
+@media(max-width:600px){.kiosk-launch{width:100%;text-align:center}}
