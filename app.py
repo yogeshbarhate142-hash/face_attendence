@@ -161,7 +161,6 @@ def verify_face_liveness(image_path):
         enforce_detection=True,
         align=True,
         anti_spoofing=True,
-        max_faces=2,
     )
     if len(faces) != 1:
         return False, None
