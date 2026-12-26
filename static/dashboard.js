@@ -1,4 +1,4 @@
-const $=id=>document.getElementById(id);let enrollStream=null;
+const $=id=>document.getElementById(id);let enrollStream=null,enrollDetector=null,enrollFrame=null,enrollBusy=false,enrollAlignedSince=null,enrollWaitForClear=false,enrollClearSince=null,enrollGuideReady=false,enrollManualFallback=false,enrollStopped=false;
 async function postJSON(url,data){const r=await fetch(url,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(data)});const d=await r.json();if(!r.ok)throw Error(d.error||"Request failed");return d}
 async function startCam(videoId,facing="user"){const v=$(videoId);const s=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:facing}},audio:false});v.srcObject=s;await v.play();return v}
 function snap(v){if(!v||!v.videoWidth)throw Error("Enable camera and wait until video appears.");const c=document.createElement("canvas");c.width=v.videoWidth;c.height=v.videoHeight;c.getContext("2d").drawImage(v,0,0);return new Promise(resolve=>c.toBlob(resolve,"image/jpeg",.9))}
@@ -9,8 +9,80 @@ document.querySelectorAll("[data-tab]").forEach(b=>b.onclick=()=>{document.query
 $("signup").onclick=async()=>{try{const d=await postJSON("/api/org/signup",{org_name:$("orgName").value,email:$("newEmail").value,password:$("newPassword").value});$("authMsg").textContent="Organization created. Save your organization code.";showDashboard({name:$("orgName").value,code:d.organization_code})}catch(e){$("authMsg").textContent=e.message}};
 $("login").onclick=async()=>{try{await postJSON("/api/admin/login",{email:$("loginEmail").value,password:$("loginPassword").value});await refreshSession()}catch(e){$("authMsg").textContent=e.message}};
 $("logout").onclick=async()=>{await postJSON("/api/admin/logout",{});location.reload()};
-$("enrollCamera").onclick=async()=>{try{enrollStream=await startCam("enrollVideo");$("enrollMsg").textContent="Camera ready."}catch(e){$("enrollMsg").textContent=e.message}};
-$("enroll").onclick=async()=>{try{if(!enrollStream)throw Error("Enable camera first.");const f=new FormData();f.append("full_name",$("memberName").value);f.append("member_code",$("memberCode").value);f.append("face",await snap($("enrollVideo")),"face.jpg");const r=await fetch("/api/admin/members",{method:"POST",body:f});const d=await r.json();if(!r.ok)throw Error(d.error);$("enrollMsg").textContent=d.message+" Member ID: "+d.member_id;loadReport()}catch(e){$("enrollMsg").textContent=e.message}};
+async function submitEnrollment(manual=false){
+ if(enrollBusy||enrollStopped)return;
+ const name=$("memberName").value.trim(),code=$("memberCode").value.trim();
+ if(!name||!code){$("enrollMsg").textContent="Enter the member's full name and ID before scanning.";return;}
+ if(!enrollStream){$("enrollMsg").textContent="Enable camera first.";return;}
+ enrollBusy=true;
+ const frame=$("enrollVideo").closest(".camera-frame"),guide=$("enrollGuideText");
+ frame.classList.remove("face-aligned","face-bad","face-good");frame.classList.add("face-checking");
+ if(guide)guide.textContent="SERVER CHECKING LIVE FACE…";
+ $("enrollMsg").textContent="Verifying the live face on the server. Please keep still.";
+ try{
+  const f=new FormData();f.append("full_name",name);f.append("member_code",code);f.append("face",await snap($("enrollVideo")),"member-face.jpg");
+  const r=await fetch("/api/admin/members",{method:"POST",body:f});const d=await r.json();
+  if(d.liveness_passed===true){frame.classList.remove("face-checking","face-aligned","face-bad");frame.classList.add("face-good");if(guide)guide.textContent="LIVE FACE VERIFIED · MEMBER ENROLLED";}
+  if(d.status==="liveness_failed"){frame.classList.remove("face-checking","face-good");frame.classList.add("face-bad");if(guide)guide.textContent="LIVENESS FAILED · NOT ENROLLED";throw Error(d.error||"Live-face verification failed.");}
+  if(d.status==="liveness_unavailable"){frame.classList.remove("face-checking","face-good");frame.classList.add("face-bad");if(guide)guide.textContent="LIVENESS CHECK UNAVAILABLE";throw Error(d.error||"Liveness verification unavailable. Member was not enrolled.");}
+  if(!r.ok)throw Error(d.error||"Member enrollment failed.");
+  $("enrollMsg").textContent=d.message+" Member ID: "+d.member_id;
+  enrollStopped=true;enrollWaitForClear=false;enrollAlignedSince=null;loadReport();
+ }catch(e){
+  $("enrollMsg").textContent=e.message;
+  if(!enrollStopped){enrollWaitForClear=true;enrollClearSince=null;enrollAlignedSince=null;}
+ }finally{enrollBusy=false;}
+}
+async function startEnrollGuide(video){
+ stopEnrollGuide();
+ const frame=video.closest(".camera-frame"),guide=$("enrollGuideText");
+ frame.classList.remove("face-good","face-bad","face-aligned","face-checking");
+ guide.textContent="LOADING FACE POSITION GUIDE";
+ try{
+  if(!enrollDetector){
+   const vision=await import("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/+esm");
+   const fileset=await vision.FilesetResolver.forVisionTasks("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm");
+   enrollDetector=await vision.FaceDetector.createFromOptions(fileset,{baseOptions:{modelAssetPath:"https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite"},runningMode:"VIDEO",minDetectionConfidence:.55});
+  }
+  enrollGuideReady=true;guide.textContent="ONE PERSON · CENTER YOUR FACE";
+  const tick=now=>{
+   if(!video.srcObject||video.paused||video.readyState<2||enrollStopped)return;
+   try{
+    const faces=enrollDetector.detectForVideo(video,now).detections||[];
+    let good=false;
+    if(faces.length===1){
+     const b=faces[0].boundingBox,w=video.videoWidth,h=video.videoHeight;
+     const cx=(b.originX+b.width/2)/w,cy=(b.originY+b.height/2)/h,fw=b.width/w,fh=b.height/h;
+     good=cx>=.36&&cx<=.64&&cy>=.30&&cy<=.70&&fw>=.16&&fw<=.48&&fh>=.25&&fh<=.76;
+    }
+    if(enrollWaitForClear){
+     if(faces.length===0){if(enrollClearSince===null)enrollClearSince=now;if(now-enrollClearSince>=700){enrollWaitForClear=false;enrollClearSince=null;guide.textContent="ONE PERSON · CENTER YOUR FACE";}}
+     else enrollClearSince=null;
+    }
+    if(!enrollWaitForClear){
+     if(good){
+      frame.classList.remove("face-bad");frame.classList.add("face-aligned");
+      guide.textContent="POSITION GOOD · HOLD STILL";
+      if(enrollAlignedSince===null)enrollAlignedSince=now;
+      if(now-enrollAlignedSince>=650&&!enrollBusy)submitEnrollment();
+     }else{
+      enrollAlignedSince=null;frame.classList.remove("face-aligned","face-checking");frame.classList.add("face-bad");
+      guide.textContent=faces.length>1?"ONLY ONE FACE IN FRAME":faces.length===0?"NO FACE DETECTED · MOVE INTO FRAME":"ADJUST FACE · CENTER AND MOVE CLOSER";
+     }
+    }else{enrollAlignedSince=null;guide.textContent=faces.length?"STEP AWAY FOR A MOMENT":"READY FOR NEXT ATTEMPT";}
+   }catch(e){enrollGuideReady=false;frame.classList.remove("face-aligned","face-checking");frame.classList.add("face-bad");guide.textContent="FACE POSITION CHECK UNAVAILABLE";$("enrollMsg").textContent="Face guide failed. You can use manual capture; server liveness verification will still be required.";enrollManualFallback=true;}
+   enrollFrame=requestAnimationFrame(tick);
+  };
+  enrollFrame=requestAnimationFrame(tick);
+ }catch(e){
+  enrollGuideReady=false;enrollManualFallback=true;frame.classList.remove("face-aligned","face-checking");frame.classList.add("face-bad");
+  guide.textContent="FACE GUIDE UNAVAILABLE · MANUAL CAPTURE AVAILABLE";
+  $("enrollMsg").textContent="Face-position guide could not load. Use manual capture; server-side liveness verification will still run.";
+ }
+}
+function stopEnrollGuide(){if(enrollFrame)cancelAnimationFrame(enrollFrame);enrollFrame=null;}
+$("enrollCamera").onclick=async()=>{try{if(!navigator.mediaDevices?.getUserMedia)throw Error("Camera is unavailable. Open this page over HTTPS and allow camera access.");enrollStream=await startCam("enrollVideo");enrollStopped=false;enrollWaitForClear=false;enrollClearSince=null;enrollAlignedSince=null;$("enrollMsg").textContent="Camera ready. Center one face in the guide; enrollment will start automatically.";startEnrollGuide(enrollStream)}catch(e){$("enrollMsg").textContent=e.name==="NotAllowedError"?"Camera permission denied. Allow camera access in browser settings and reload.":e.name==="NotFoundError"?"No camera found on this device.":e.message}};
+$("enroll").onclick=()=>submitEnrollment(true);
 function fmtHours(seconds){const mins=Math.floor((seconds||0)/60);return Math.floor(mins/60)+"h "+String(mins%60).padStart(2,"0")+"m"}
 let calendarMonth=new Date();calendarMonth=new Date(calendarMonth.getFullYear(),calendarMonth.getMonth(),1);
 let calendarDays=[];
