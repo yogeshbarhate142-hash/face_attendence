@@ -73,6 +73,13 @@ def init_db():
           FOREIGN KEY(org_id) REFERENCES organizations(id) ON DELETE CASCADE
         );
         """)
+        # Enforce case-insensitive uniqueness even when older rows contain
+        # different capitalization or surrounding whitespace. These indexes
+        # also protect against simultaneous signup requests (race conditions).
+        c.execute("CREATE UNIQUE INDEX IF NOT EXISTS ux_organizations_name_normalized ON organizations(lower(trim(name)))")
+        c.execute("CREATE UNIQUE INDEX IF NOT EXISTS ux_organizations_code_normalized ON organizations(upper(trim(code)))")
+        c.execute("CREATE UNIQUE INDEX IF NOT EXISTS ux_admins_email_normalized ON admins(lower(trim(email)))")
+
         # Backward-compatible migrations for existing installations.
         org_cols = [row["name"] for row in c.execute("PRAGMA table_info(organizations)").fetchall()]
         if "logo_filename" not in org_cols:
@@ -236,10 +243,23 @@ def org_signup():
     password = data.get("password") or ""
     if not name or not email or len(password) < 10:
         return jsonify(error="Enter an organization name, valid email, and password of at least 10 characters."), 400
+    if len(name) > 120 or len(email) > 254:
+        return jsonify(error="Organization name or email is too long."), 400
     org_id, admin_id = str(uuid.uuid4()), str(uuid.uuid4())
     code = secrets.token_urlsafe(6).replace("-", "").replace("_", "").upper()[:8]
     try:
         with connect() as c:
+            # Friendly checks provide a clear message; unique indexes above
+            # remain the final authority if two signups arrive simultaneously.
+            if c.execute("SELECT 1 FROM organizations WHERE lower(trim(name))=?",
+                         (name.lower(),)).fetchone():
+                return jsonify(error="An organization with this name already exists. Please use a different organization name."), 409
+            if c.execute("SELECT 1 FROM admins WHERE lower(trim(email))=?",
+                         (email.lower(),)).fetchone():
+                return jsonify(error="This email address is already registered with another organization. Use a different email address."), 409
+            if c.execute("SELECT 1 FROM organizations WHERE upper(trim(code))=?",
+                         (code.upper(),)).fetchone():
+                return jsonify(error="This organization code is already in use. Please try again."), 409
             c.execute("INSERT INTO organizations (id,name,code,created_at) VALUES(?,?,?,?)",
                       (org_id, name, code, datetime.now(timezone.utc).isoformat()))
             c.execute("INSERT INTO admins VALUES(?,?,?,?)",
@@ -248,7 +268,7 @@ def org_signup():
         session.update(admin_id=admin_id, org_id=org_id, org_name=name)
         return jsonify(message="Organization created.", organization_code=code)
     except sqlite3.IntegrityError:
-        return jsonify(error="That email is already registered."), 409
+        return jsonify(error="An organization name, email address, or organization code is already in use."), 409
 
 @app.post("/api/admin/login")
 def admin_login():
