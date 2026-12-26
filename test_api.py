@@ -121,6 +121,43 @@ class ApiSmokeTests(unittest.TestCase):
         self.assertEqual(remove.status_code, 200)
         self.assertIsNone(self.client.get("/api/org/branding?code=" + code).get_json()["logo_url"])
 
+    def test_work_hours_calendar_report_pairs_checkin_and_checkout(self):
+        signup = self.client.post("/api/org/signup", json={
+            "org_name": "Calendar Org",
+            "email": "calendar@example.com",
+            "password": "StrongPassword123"
+        })
+        self.assertEqual(signup.status_code, 200)
+        with self.client.session_transaction() as sess:
+            org_id = sess["org_id"]
+        with attendance_app.connect() as conn:
+            conn.execute("""INSERT INTO people
+                (id,org_id,full_name,member_code,face_path,created_at)
+                VALUES(?,?,?,?,?,?)""",
+                ("calendar-person", org_id, "Asha", "EMP-1", "unused.jpg", "2026-12-01T00:00:00+05:30"))
+            conn.execute("""INSERT INTO attendance(person_id,org_id,event_type,marked_at)
+                VALUES(?,?,?,?)""",
+                ("calendar-person", org_id, "CHECK_IN", "2026-12-02T09:00:00+05:30"))
+            conn.execute("""INSERT INTO attendance(person_id,org_id,event_type,marked_at)
+                VALUES(?,?,?,?)""",
+                ("calendar-person", org_id, "CHECK_OUT", "2026-12-02T17:30:00+05:30"))
+            conn.execute("""INSERT INTO attendance(person_id,org_id,event_type,marked_at)
+                VALUES(?,?,?,?)""",
+                ("calendar-person", org_id, "CHECK_IN", "2026-12-03T09:15:00+05:30"))
+        response = self.client.get("/api/admin/work-hours?start_date=2026-12-01&end_date=2026-12-31")
+        self.assertEqual(response.status_code, 200)
+        data = response.get_json()
+        self.assertEqual(data["employees"][0]["days_worked"], 2)
+        self.assertEqual(data["employees"][0]["completed_days"], 1)
+        self.assertEqual(data["employees"][0]["total_seconds"], 30600)
+        self.assertEqual(data["employees"][0]["incomplete_days"], 1)
+        self.assertEqual(len(data["days"]), 2)
+        self.assertEqual(data["days"][0]["date"], "2026-12-03")
+        self.assertEqual(data["days"][0]["status"], "incomplete")
+        self.assertEqual(data["days"][1]["check_in"], "09:00:00")
+        self.assertEqual(data["days"][1]["check_out"], "17:30:00")
+        self.assertEqual(data["days"][1]["worked_seconds"], 30600)
+
     def test_admin_endpoints_require_login(self):
         self.assertEqual(self.client.get("/api/admin/me").status_code, 401)
         self.assertEqual(self.client.get("/api/admin/report").status_code, 401)
