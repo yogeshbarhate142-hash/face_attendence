@@ -134,3 +134,17 @@ button.calendar-cell:hover{border-color:#a78bfa80;background:#171b2e}
 
 #manualScanFallback[hidden]{display:none}
 .kiosk-actions{grid-template-columns:1fr 1fr}
+
+/* Member enrollment uses the same alignment states as the attendance kiosk. */
+.enroll-frame .scan-guide{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:12px}
+.enroll-frame .scan-oval{width:160px;height:205px;border:1px dashed #65e6c277;border-radius:50%;box-shadow:0 0 0 999px #0709122b}
+.enroll-frame.face-bad .scan-oval{border-color:#fb7185;box-shadow:0 0 0 999px #07091236,0 0 16px #fb718566}
+.enroll-frame.face-bad .camera-corner{border-color:#fb7185}
+.enroll-frame.face-bad .scan-guide span{color:#fda4af}
+.enroll-frame.face-aligned .scan-oval{border-color:#facc15;box-shadow:0 0 0 999px #07091228,0 0 15px #facc1570}
+.enroll-frame.face-aligned .camera-corner,.enroll-frame.face-checking .camera-corner{border-color:#facc15}
+.enroll-frame.face-aligned .scan-guide span,.enroll-frame.face-checking .scan-guide span{color:#fde68a}
+.enroll-frame.face-checking .scan-oval{border-color:#facc15;animation:face-green-pulse 1s ease-in-out infinite}
+.enroll-frame.face-good .scan-oval{border-color:#65e6a7;box-shadow:0 0 0 999px #07091222,0 0 18px #65e6a7a0}
+.enroll-frame.face-good .camera-corner{border-color:#65e6a7}
+.enroll-frame.face-good .scan-guide span{color:#8fffc1}
