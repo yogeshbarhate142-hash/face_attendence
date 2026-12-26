@@ -14,3 +14,10 @@ Automatic scanning does not run until an operator deliberately starts it. Put a 
 
 ## Setup
 Same as v4: Python 3.10/3.11, `pip install -r requirements.txt`, `python app.py`. For mobile camera access from a separate phone, deploy behind HTTPS. Add the site to the phone home screen if desired.
+
+
+## Organization logo / background branding
+- Each organization administrator can upload a PNG, JPG, or WEBP logo from the dashboard's **Organization branding** section.
+- The server decodes and re-encodes the image as PNG, checks image format and dimensions, and stores a separate logo per organization.
+- The uploaded logo appears as a subtle background watermark in that organization's dashboard and on the attendance kiosk after the operator enters the organization code.
+- Administrators can replace or remove their logo at any time. The logo is branding only and is not used for face recognition.
