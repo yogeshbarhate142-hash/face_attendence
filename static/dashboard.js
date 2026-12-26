@@ -130,7 +130,15 @@ function showCalendarDay(key,items){
   const name=document.createElement("strong");name.textContent=item.full_name+" · "+item.member_code;
   const times=document.createElement("span");times.textContent="In: "+(item.check_in||"Not recorded")+"  |  Out: "+(item.check_out||"Not recorded");
   const hours=document.createElement("span");hours.textContent=item.status==="complete"?"Worked: "+fmtHours(item.worked_seconds):"Incomplete attendance — hours not included in total";
-  row.append(name,times,hours);panel.append(row);
+  row.append(name,times,hours);
+  [["Check-in photo",item.check_in_event],["Check-out photo",item.check_out_event]].forEach(([label,event])=>{
+   if(!event||!event.photo_url)return;
+   const proof=document.createElement("div");proof.className="attendance-proof";
+   const caption=document.createElement("small");caption.textContent=label;
+   const img=document.createElement("img");img.src=event.photo_url;img.alt=label+" for "+item.full_name;img.loading="lazy";
+   proof.append(caption,img);row.append(proof);
+  });
+  panel.append(row);
  });
 }
 async function loadReport(){
@@ -156,6 +164,43 @@ $("workEmployee").onchange=loadReport;
 $("prevMonth").onclick=()=>{calendarMonth=new Date(calendarMonth.getFullYear(),calendarMonth.getMonth()-1,1);loadReport()};
 $("nextMonth").onclick=()=>{calendarMonth=new Date(calendarMonth.getFullYear(),calendarMonth.getMonth()+1,1);loadReport()};
 $("todayMonth").onclick=()=>{const n=new Date();calendarMonth=new Date(n.getFullYear(),n.getMonth(),1);loadReport()};
+async function loadPayments(){
+ const msg=$("paymentMsg");
+ try{
+  const r=await fetch("/api/admin/payments");const d=await r.json();
+  if(!r.ok)throw Error(d.error||"Could not load payments.");
+  $("paymentCollected").textContent=money(d.totals.paid_paise);
+  $("paymentRemaining").textContent=money(d.totals.balance_paise);
+  $("paymentPaidCount").textContent=d.totals.paid_members;
+  $("paymentPendingCount").textContent=d.totals.pending_members;
+  const body=$("paymentRows");body.replaceChildren();
+  d.members.forEach(m=>{
+   const tr=document.createElement("tr");
+   const worker=document.createElement("td");const person=document.createElement("div");person.className="payment-person";
+   const img=document.createElement("img");img.src=m.photo_url;img.alt="";img.loading="lazy";
+   const nm=document.createElement("span");nm.textContent=m.full_name+" · "+m.member_code;person.append(img,nm);worker.append(person);
+   const fee=document.createElement("td");fee.textContent=money(m.fee_paise);
+   const paid=document.createElement("td");paid.textContent=money(m.paid_paise);
+   const balance=document.createElement("td");balance.textContent=money(m.balance_paise);
+   const status=document.createElement("td");status.textContent=m.status;
+   const actions=document.createElement("td");
+   const feeBtn=document.createElement("button");feeBtn.className="soft";feeBtn.textContent="Set fee";
+   feeBtn.onclick=async()=>{const value=prompt("Set total fee in ₹ for "+m.full_name,m.fee_paise?String((m.fee_paise/100).toFixed(2)):"");if(value===null)return;try{const res=await fetch("/api/admin/members/"+encodeURIComponent(m.id)+"/fee",{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({fee:value})});const data=await res.json();if(!res.ok)throw Error(data.error);msg.textContent=data.message;loadPayments()}catch(e){msg.textContent=e.message}};
+   actions.append(feeBtn);
+   if(m.balance_paise>0&&m.fee_paise>0){
+    const payBtn=document.createElement("button");payBtn.className="soft";payBtn.textContent="Record payment";
+    payBtn.onclick=async()=>{const value=prompt("Amount received in ₹ (remaining "+money(m.balance_paise)+")");if(value===null)return;const method=prompt("Method: Cash, UPI, Bank transfer, Card, Other","UPI");if(method===null)return;try{const res=await fetch("/api/admin/members/"+encodeURIComponent(m.id)+"/payments",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({amount:value,method:method.trim()})});const data=await res.json();if(!res.ok)throw Error(data.error);msg.textContent=data.message;loadPayments()}catch(e){msg.textContent=e.message}};
+    actions.append(payBtn);
+   }
+   tr.append(worker,fee,paid,balance,status,actions);body.append(tr);
+  });
+  const hist=$("paymentHistory");hist.replaceChildren();
+  d.history.forEach(p=>{const tr=document.createElement("tr");[p.full_name+" · "+p.member_code,money(p.amount_paise),p.method,new Date(p.paid_at).toLocaleString("en-IN"),p.note||"—"].forEach(v=>{const td=document.createElement("td");td.textContent=v;tr.append(td)});hist.append(tr)});
+  msg.textContent="Payment records updated.";
+ }catch(e){msg.textContent=e.message}
+}
+function money(paise){return new Intl.NumberFormat("en-IN",{style:"currency",currency:"INR",maximumFractionDigits:2}).format((paise||0)/100)}
+$("refreshPayments").onclick=loadPayments;
 refreshSession();
 $("saveLogo").onclick=async()=>{try{const file=$("orgLogo").files[0];if(!file)throw Error("Choose a logo image first.");if(file.size>3*1024*1024)throw Error("Logo must be smaller than 3 MB.");const form=new FormData();form.append("logo",file);const r=await fetch("/api/admin/branding/logo",{method:"POST",body:form});const d=await r.json();if(!r.ok)throw Error(d.error||"Could not save logo.");applyOrgLogo(d.logo_url);$("brandingMsg").textContent=d.message;$("orgLogo").value=""}catch(e){$("brandingMsg").textContent=e.message}};
 $("removeLogo").onclick=async()=>{try{const r=await fetch("/api/admin/branding/logo",{method:"DELETE"});const d=await r.json();if(!r.ok)throw Error(d.error||"Could not remove logo.");applyOrgLogo(null);$("brandingMsg").textContent=d.message;$("orgLogo").value=""}catch(e){$("brandingMsg").textContent=e.message}};
