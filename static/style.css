@@ -35,8 +35,8 @@ body.premium{--bg:#090b16;--surface:#111525;--surface2:#151a2b;--line:#252b40;--
 
 
 /* Organization-owned logo watermark: the logo is loaded only after an org is selected. */
-.premium{position:relative;isolation:isolate}
-.premium::before{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;background-image:linear-gradient(180deg,rgba(8,10,20,.94),rgba(8,10,20,.97)),var(--org-bg-image,none);background-repeat:no-repeat;background-position:center;background-size:cover, min(58vw,680px) auto;opacity:1}
+.premium{position:relative;isolation:isolate}.premium>*{position:relative;z-index:1}
+.premium::before{content:"";position:fixed;inset:0;z-index:0;pointer-events:none;background-image:linear-gradient(180deg,rgba(8,10,20,.84),rgba(8,10,20,.90)),var(--org-bg-image,none);background-repeat:no-repeat;background-position:center;background-size:cover, min(58vw,680px) auto;opacity:1}
 .branding-panel{margin:18px 0 20px}
 .branding-panel .panel-heading{margin-bottom:14px}
 .branding-panel .panel-heading p{max-width:520px}
