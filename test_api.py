@@ -2,9 +2,11 @@ import importlib
 import os
 import sys
 import tempfile
+import io
 import types
 import unittest
 from unittest.mock import MagicMock
+from PIL import Image
 
 # Stub DeepFace so API smoke tests do not download ML models.
 deepface_module = types.ModuleType("deepface")
@@ -19,7 +21,9 @@ class ApiSmokeTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         attendance_app.DB_PATH = os.path.join(self.tmp.name, "test.db")
         attendance_app.FACE_DIR = os.path.join(self.tmp.name, "faces")
+        attendance_app.LOGO_DIR = os.path.join(self.tmp.name, "logos")
         os.makedirs(attendance_app.FACE_DIR, exist_ok=True)
+        os.makedirs(attendance_app.LOGO_DIR, exist_ok=True)
         attendance_app.init_db()
         attendance_app.app.config.update(TESTING=True, SECRET_KEY="test-secret")
         self.client = attendance_app.app.test_client()
@@ -89,6 +93,33 @@ class ApiSmokeTests(unittest.TestCase):
         report = self.client.get("/api/admin/report")
         self.assertEqual(report.status_code, 200)
         self.assertEqual(report.get_json()["member_count"], 0)
+
+    def test_organization_logo_upload_and_branding_lookup(self):
+        signup = self.client.post("/api/org/signup", json={
+            "org_name": "Brand Test Org",
+            "email": "brand@example.com",
+            "password": "StrongPassword123"
+        })
+        self.assertEqual(signup.status_code, 200)
+        code = signup.get_json()["organization_code"]
+
+        buffer = io.BytesIO()
+        Image.new("RGBA", (96, 96), (20, 120, 90, 255)).save(buffer, format="PNG")
+        buffer.seek(0)
+        upload = self.client.post("/api/admin/branding/logo", data={
+            "logo": (buffer, "brand.png")
+        }, content_type="multipart/form-data")
+        self.assertEqual(upload.status_code, 200)
+        self.assertTrue(upload.get_json()["logo_url"].endswith(".png"))
+
+        branding = self.client.get("/api/org/branding?code=" + code)
+        self.assertEqual(branding.status_code, 200)
+        self.assertEqual(branding.get_json()["name"], "Brand Test Org")
+        self.assertIsNotNone(branding.get_json()["logo_url"])
+
+        remove = self.client.delete("/api/admin/branding/logo")
+        self.assertEqual(remove.status_code, 200)
+        self.assertIsNone(self.client.get("/api/org/branding?code=" + code).get_json()["logo_url"])
 
     def test_admin_endpoints_require_login(self):
         self.assertEqual(self.client.get("/api/admin/me").status_code, 401)
