@@ -669,8 +669,19 @@ def super_admin_page():
     return render_template("superadmin.html")
 
 
+SUPER_ADMIN_LOGIN_ATTEMPTS = defaultdict(list)
+
+
 @app.post("/api/superadmin/login")
 def super_admin_login():
+    ip = request.remote_addr or "unknown"
+    now_monotonic = time.monotonic()
+    attempts = SUPER_ADMIN_LOGIN_ATTEMPTS[ip]
+    attempts[:] = [stamp for stamp in attempts if now_monotonic - stamp < 300]
+    if len(attempts) >= 5:
+        return jsonify(error="Too many sign-in attempts. Wait five minutes and try again."), 429
+    attempts.append(now_monotonic)
+
     configured_email = (os.environ.get("SUPER_ADMIN_EMAIL") or "").strip().lower()
     configured_password = os.environ.get("SUPER_ADMIN_PASSWORD") or ""
     if not configured_email or len(configured_password) < 16:
