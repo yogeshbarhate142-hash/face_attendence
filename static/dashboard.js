@@ -131,13 +131,6 @@ function showCalendarDay(key,items){
   const times=document.createElement("span");times.textContent="In: "+(item.check_in||"Not recorded")+"  |  Out: "+(item.check_out||"Not recorded");
   const hours=document.createElement("span");hours.textContent=item.status==="complete"?"Worked: "+fmtHours(item.worked_seconds):"Incomplete attendance — hours not included in total";
   row.append(name,times,hours);
-  [["Check-in photo",item.check_in_event],["Check-out photo",item.check_out_event]].forEach(([label,event])=>{
-   if(!event||!event.photo_url)return;
-   const proof=document.createElement("div");proof.className="attendance-proof";
-   const caption=document.createElement("small");caption.textContent=label;
-   const img=document.createElement("img");img.src=event.photo_url;img.alt=label+" for "+item.full_name;img.loading="lazy";
-   proof.append(caption,img);row.append(proof);
-  });
   panel.append(row);
  });
 }
