@@ -1,3 +1,4 @@
 Flask>=3.0,<4
 deepface>=0.0.93
 gunicorn
+Pillow>=10,<13
