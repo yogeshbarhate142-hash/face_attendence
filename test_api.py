@@ -31,6 +31,23 @@ class ApiSmokeTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def test_face_capture_is_normalized_to_bounded_jpeg(self):
+        os.makedirs(attendance_app.FACE_DIR, exist_ok=True)
+        source = io.BytesIO()
+        Image.new("RGB", (1600, 1200), (80, 120, 160)).save(source, format="PNG")
+        source.seek(0)
+        source.filename = "large-face.png"
+        source.mimetype = "image/png"
+        path = attendance_app.save_image(source)
+        try:
+            with Image.open(path) as saved:
+                self.assertEqual(saved.format, "JPEG")
+                self.assertLessEqual(max(saved.size), 640)
+                self.assertEqual(saved.mode, "RGB")
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
     def test_face_embedding_cosine_match(self):
         distance = attendance_app.cosine_distance([1.0, 0.0], [1.0, 0.0])
         self.assertAlmostEqual(distance, 0.0)
