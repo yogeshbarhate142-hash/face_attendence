@@ -38,6 +38,7 @@ async function startFaceGuide(video){
           syncAutoScanning();
           if(!frame.classList.contains("face-good")&&!frame.classList.contains("face-checking"))guide.textContent=faces.length>1?"ONLY ONE FACE IN FRAME":faces.length===0?"NO FACE DETECTED · MOVE INTO FRAME":good?"POSITION GOOD · CHECKING LIVENESS":"ADJUST FACE · CENTER AND MOVE CLOSER";
         }catch(e){
+          kioskFaceAligned=false;syncAutoScanning();
           frame.classList.remove("face-good","face-checking","face-aligned");frame.classList.add("face-bad");
           guide.textContent="FACE POSITION CHECK UNAVAILABLE";
         }
