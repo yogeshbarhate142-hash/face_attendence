@@ -161,6 +161,7 @@ class ApiSmokeTests(unittest.TestCase):
             columns = [row["name"] for row in conn.execute("PRAGMA table_info(people)")]
         self.assertIn("face_embedding", columns)
         self.assertIn("face_embedding_model", columns)
+        self.assertIn("latest_photo_path", columns)
 
     def test_model_specific_cosine_thresholds(self):
         self.assertEqual(attendance_app.face_cosine_threshold("Facenet512"), 0.30)
@@ -274,6 +275,33 @@ class ApiSmokeTests(unittest.TestCase):
         self.assertEqual(data["days"][1]["check_out"], "17:30:00")
         self.assertEqual(data["days"][1]["worked_seconds"], 30600)
 
+
+    def test_worker_photo_endpoint_serves_latest_capture_only(self):
+        signup = self.client.post("/api/org/signup", json={
+            "org_name": "Latest Photo Org",
+            "email": "latest@example.com",
+            "password": "StrongPassword123"
+        })
+        self.assertEqual(signup.status_code, 200)
+        with attendance_app.connect() as conn:
+            org_id = conn.execute("SELECT id FROM organizations WHERE code=?",
+                                  (signup.get_json()["organization_code"],)).fetchone()["id"]
+            conn.execute("""INSERT INTO people
+                (id,org_id,full_name,member_code,face_path,created_at,latest_photo_path)
+                VALUES(?,?,?,?,?,?,?)""",
+                ("latest-person", org_id, "Asha", "LATEST-1", "missing-enrollment.jpg",
+                 "2026-12-01T00:00:00+05:30", None))
+        first_path = os.path.join(attendance_app.ATTENDANCE_PHOTO_DIR, "first.jpg")
+        latest_path = os.path.join(attendance_app.ATTENDANCE_PHOTO_DIR, "latest.jpg")
+        Image.new("RGB", (32, 32), (255, 0, 0)).save(first_path, format="JPEG")
+        Image.new("RGB", (32, 32), (0, 255, 0)).save(latest_path, format="JPEG")
+        with attendance_app.connect() as conn:
+            conn.execute("UPDATE people SET latest_photo_path=? WHERE id=?",
+                         (latest_path, "latest-person"))
+        response = self.client.get("/api/admin/members/latest-person/photo")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.mimetype, "image/jpeg")
+        self.assertIn("no-store", response.headers.get("Cache-Control", ""))
 
     def test_worker_fee_and_payment_tracking(self):
         signup=self.client.post("/api/org/signup",json={"org_name":"Payments Org","email":"pay@example.com","password":"StrongPassword123"})
