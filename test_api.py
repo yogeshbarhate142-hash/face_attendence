@@ -61,7 +61,6 @@ class ApiSmokeTests(unittest.TestCase):
             enforce_detection=True,
             align=True,
             anti_spoofing=True,
-            max_faces=2,
         )
 
         attendance_app.DeepFace.extract_faces.return_value = [
