@@ -131,3 +131,6 @@ button.calendar-cell:hover{border-color:#a78bfa80;background:#171b2e}
 .kiosk-frame.face-checking .camera-corner{border-color:#facc15}
 .kiosk-frame.face-checking .scan-guide span{color:#fde68a}
 .kiosk-frame.face-good .scan-guide span{color:#8fffc1}
+
+#manualScanFallback[hidden]{display:none}
+.kiosk-actions{grid-template-columns:1fr 1fr}
