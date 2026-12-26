@@ -32,3 +32,73 @@ body.premium{--bg:#090b16;--surface:#111525;--surface2:#151a2b;--line:#252b40;--
 .premium .logo{display:grid;place-items:center;background:transparent;border:1px solid #ffffff12;padding:3px;overflow:hidden}
 .premium .logo img{display:block;width:100%;height:100%;object-fit:contain}
 .hero-brand-mark img{width:64px;height:64px;object-fit:contain;filter:drop-shadow(0 0 18px #a78bfa30)}
+
+
+/* Organization-owned logo watermark: the logo is loaded only after an org is selected. */
+.premium{position:relative;isolation:isolate}.premium>*{position:relative;z-index:1}
+.premium::before{content:"";position:fixed;inset:0;z-index:0;pointer-events:none;background-image:linear-gradient(180deg,rgba(8,10,20,.84),rgba(8,10,20,.90)),var(--org-bg-image,none);background-repeat:no-repeat;background-position:center;background-size:cover, min(58vw,680px) auto;opacity:1}
+.branding-panel{margin:18px 0 20px}
+.branding-panel .panel-heading{margin-bottom:14px}
+.branding-panel .panel-heading p{max-width:520px}
+.branding-controls{display:flex;align-items:center;gap:18px;flex-wrap:wrap}
+.brand-preview{width:118px;height:118px;flex:0 0 118px;border:1px dashed #8d91a8;border-radius:14px;background-color:#111827;background-repeat:no-repeat;background-position:center;background-size:contain;display:grid;place-items:center;color:#8e98b2;font-size:9px;letter-spacing:1px;padding:10px}
+.brand-preview.has-logo{border-style:solid}
+.brand-upload{flex:1;min-width:220px}
+.brand-upload label{margin-top:0}
+.brand-upload input[type=file]{color:#aab2c7;background:#101421;border-color:#30364a}
+.branding-actions{display:flex;gap:9px;flex-wrap:wrap;margin-top:10px}
+.branding-actions button{margin:0}
+.branding-actions .full-button{width:auto}
+@media(max-width:600px){.brand-preview{width:90px;height:90px;flex-basis:90px}.branding-controls{align-items:flex-start}.branding-actions button{width:100%}}
+
+
+/* Organization work-hours report */
+.report-filters{display:grid;grid-template-columns:2fr 1fr 1fr auto;gap:14px;align-items:end;margin:18px 0 24px}
+.report-filters label{display:flex;flex-direction:column;gap:7px;font-size:.85rem;color:var(--muted,#aab0c5)}
+.report-filters input,.report-filters select{min-width:0;width:100%;padding:12px;border:1px solid rgba(255,255,255,.13);border-radius:10px;background:rgba(255,255,255,.05);color:inherit}
+.report-filters select option{color:#111}
+.report h4{margin:22px 0 10px}
+.table-wrap{width:100%;overflow-x:auto;margin-bottom:18px}
+.work-table{width:100%;border-collapse:collapse;min-width:650px;text-align:left}
+.work-table th,.work-table td{padding:12px 14px;border-bottom:1px solid rgba(255,255,255,.09);white-space:nowrap}
+.work-table th{font-size:.75rem;text-transform:uppercase;letter-spacing:.06em;color:var(--muted,#aab0c5)}
+.work-table td{font-size:.9rem}
+@media(max-width:760px){.report-filters{grid-template-columns:1fr 1fr}.report-filters label:first-child{grid-column:1/-1}.report-filters button{grid-column:1/-1}}
+
+
+/* Monthly attendance calendar */
+.calendar-toolbar{display:flex;justify-content:space-between;align-items:end;gap:16px;margin:20px 0}
+.calendar-month-nav{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.calendar-month-nav h4{margin:0 10px;font-size:18px;min-width:150px;text-align:center}
+.calendar-month-nav button{margin:0}
+.calendar-employee{min-width:230px;margin:0}
+.calendar-employee select{display:block;width:100%;margin-top:7px;padding:12px 14px;border:1px solid #30364a;border-radius:11px;background:#0b0e19;color:#f4f5fb;font:inherit}
+.work-metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:18px 0}
+.work-metric{padding:16px 18px;border:1px solid #ffffff10;border-radius:14px;background:#0d1220}
+.work-metric small{display:block;color:#8791aa;font-size:10px;letter-spacing:.7px;text-transform:uppercase}
+.work-metric strong{display:block;margin-top:7px;color:#f2f2fb;font:600 24px 'Space Grotesk',sans-serif}
+.calendar-legend{display:flex;gap:18px;flex-wrap:wrap;margin:16px 0;color:#929bb2;font-size:10px}
+.calendar-legend span{display:flex;align-items:center;gap:7px}
+.legend-dot{width:8px;height:8px;border-radius:50%;display:inline-block}
+.legend-dot.complete{background:#65e6c2}.legend-dot.incomplete{background:#ffb86b}.legend-dot.empty{background:#59627a}
+.attendance-calendar{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:7px}
+.calendar-weekday{text-align:center;padding:8px 2px;color:#8e97b1;font-size:10px;font-weight:700}
+.calendar-cell{min-width:0;min-height:112px;margin:0;padding:9px 8px;text-align:left;display:flex;flex-direction:column;align-items:flex-start;gap:5px;border:1px solid #ffffff10;border-radius:11px;background:#0d1220;color:#e8eaf5;overflow:hidden}
+button.calendar-cell{cursor:pointer}
+button.calendar-cell:hover{border-color:#a78bfa80;background:#171b2e}
+.calendar-cell.has-complete{border-top:2px solid #65e6c2}
+.calendar-cell.has-incomplete{border-top:2px solid #ffb86b}
+.calendar-cell.is-today{box-shadow:inset 0 0 0 1px #a78bfa}
+.calendar-empty{background:transparent;border:1px dashed #ffffff06}
+.calendar-date{font-size:12px;color:#f4f5fb}
+.calendar-count{font-size:9px;color:#b8b1dc;white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis}
+.calendar-event{font-size:9px;color:#8f9ab3;white-space:nowrap}
+.calendar-more,.calendar-total{font-size:9px;color:#65e6c2}
+.calendar-no-record{color:#58627a;font-size:12px}
+.calendar-day-detail{margin-top:18px;padding:17px;border:1px solid #ffffff10;border-radius:14px;background:#0d1220}
+.calendar-day-detail h4{margin:0 0 12px}
+.calendar-day-detail p{margin:0;color:#8e97b1;font-size:12px}
+.calendar-detail-row{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:12px 0;border-top:1px solid #ffffff0d;font-size:11px}
+.calendar-detail-row strong{color:#eeeaff}.calendar-detail-row span{color:#9ba5bd}
+@media(max-width:760px){.calendar-toolbar{align-items:stretch;flex-direction:column}.calendar-employee{min-width:0}.attendance-calendar{gap:4px}.calendar-cell{min-height:82px;padding:6px 4px;border-radius:8px}.calendar-event{font-size:8px}.calendar-count{font-size:8px}.calendar-total{font-size:8px}.work-metric{padding:12px}.work-metric strong{font-size:19px}}
+@media(max-width:420px){.calendar-weekday{font-size:8px}.calendar-cell{min-height:68px}.calendar-event{display:none}.calendar-count{max-width:100%}.calendar-month-nav h4{min-width:120px;font-size:15px}}

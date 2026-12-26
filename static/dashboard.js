@@ -2,7 +2,8 @@ const $=id=>document.getElementById(id);let enrollStream=null;
 async function postJSON(url,data){const r=await fetch(url,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(data)});const d=await r.json();if(!r.ok)throw Error(d.error||"Request failed");return d}
 async function startCam(videoId,facing="user"){const v=$(videoId);const s=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:facing}},audio:false});v.srcObject=s;await v.play();return v}
 function snap(v){if(!v||!v.videoWidth)throw Error("Enable camera and wait until video appears.");const c=document.createElement("canvas");c.width=v.videoWidth;c.height=v.videoHeight;c.getContext("2d").drawImage(v,0,0);return new Promise(resolve=>c.toBlob(resolve,"image/jpeg",.9))}
-function showDashboard(org){$("auth").hidden=true;$("dashboard").hidden=false;$("orgTitle").textContent=org.name;$("orgCode").textContent=org.code;$("orgBadge").textContent=org.name;loadReport()}
+function applyOrgLogo(url){document.documentElement.style.setProperty("--org-bg-image",url?'url("'+url.replace(/["\\\\]/g,"")+'")':"none");const preview=$("brandPreview");if(preview){preview.style.backgroundImage=url?'url("'+url.replace(/["\\\\]/g,"")+'")':"none";preview.classList.toggle("has-logo",!!url);preview.innerHTML=url?"":"<span>LOGO PREVIEW</span>";}}
+function showDashboard(org){$("auth").hidden=true;$("dashboard").hidden=false;$("orgTitle").textContent=org.name;$("orgCode").textContent=org.code;$("orgBadge").textContent=org.name;applyOrgLogo(org.logo_url);loadReport()}
 async function refreshSession(){try{const r=await fetch("/api/admin/me");if(r.ok){const d=await r.json();showDashboard(d.organization)}}catch(e){}}
 document.querySelectorAll("[data-tab]").forEach(b=>b.onclick=()=>{document.querySelectorAll("[data-tab]").forEach(x=>x.classList.toggle("active",x===b));$("signupPane").hidden=b.dataset.tab!=="signup";$("loginPane").hidden=b.dataset.tab!=="login";$("authMsg").textContent=""});
 $("signup").onclick=async()=>{try{const d=await postJSON("/api/org/signup",{org_name:$("orgName").value,email:$("newEmail").value,password:$("newPassword").value});$("authMsg").textContent="Organization created. Save your organization code.";showDashboard({name:$("orgName").value,code:d.organization_code})}catch(e){$("authMsg").textContent=e.message}};
@@ -10,5 +11,80 @@ $("login").onclick=async()=>{try{await postJSON("/api/admin/login",{email:$("log
 $("logout").onclick=async()=>{await postJSON("/api/admin/logout",{});location.reload()};
 $("enrollCamera").onclick=async()=>{try{enrollStream=await startCam("enrollVideo");$("enrollMsg").textContent="Camera ready."}catch(e){$("enrollMsg").textContent=e.message}};
 $("enroll").onclick=async()=>{try{if(!enrollStream)throw Error("Enable camera first.");const f=new FormData();f.append("full_name",$("memberName").value);f.append("member_code",$("memberCode").value);f.append("face",await snap($("enrollVideo")),"face.jpg");const r=await fetch("/api/admin/members",{method:"POST",body:f});const d=await r.json();if(!r.ok)throw Error(d.error);$("enrollMsg").textContent=d.message+" Member ID: "+d.member_id;loadReport()}catch(e){$("enrollMsg").textContent=e.message}};
-async function loadReport(){try{const r=await fetch("/api/admin/report");if(!r.ok)return;const d=await r.json();$("memberCount").textContent=d.member_count+" enrolled members";$("records").innerHTML="";if(!d.records.length){$("records").textContent="No attendance records yet.";return}d.records.forEach(x=>{const row=document.createElement("div");row.className="record";const a=document.createElement("b");a.textContent=x.full_name+" · "+x.member_code;const b=document.createElement("span");b.textContent=(x.event_type==="CHECK_IN"?"IN · ":"OUT · ")+new Date(x.marked_at).toLocaleString("en-IN",{timeZone:"Asia/Kolkata"});row.append(a,b);$("records").append(row)})}catch(e){}}
-$("refresh").onclick=loadReport;refreshSession();
+function fmtHours(seconds){const mins=Math.floor((seconds||0)/60);return Math.floor(mins/60)+"h "+String(mins%60).padStart(2,"0")+"m"}
+let calendarMonth=new Date();calendarMonth=new Date(calendarMonth.getFullYear(),calendarMonth.getMonth(),1);
+let calendarDays=[];
+function dateKey(y,m,d){return y+"-"+String(m+1).padStart(2,"0")+"-"+String(d).padStart(2,"0")}
+function renderCalendar(days,employees){
+ const year=calendarMonth.getFullYear(),month=calendarMonth.getMonth();
+ $("calendarMonth").textContent=calendarMonth.toLocaleDateString("en-IN",{month:"long",year:"numeric"});
+ const byDate={};days.forEach(day=>(byDate[day.date]??=[]).push(day));
+ const selected=$("workEmployee").value;
+ const activeDays=days.filter(x=>x.status==="complete");
+ const workedDayCount=days.filter(x=>x.check_in).length;
+ const totalSeconds=activeDays.reduce((n,x)=>n+(x.worked_seconds||0),0);
+ $("metricDays").textContent=workedDayCount;
+ $("metricHours").textContent=fmtHours(totalSeconds);
+ $("metricIncomplete").textContent=days.filter(x=>x.status!=="complete").length;
+ const root=$("attendanceCalendar");root.replaceChildren();
+ const weekdays=["Sun","Mon","Tue","Wed","Thu","Fri","Sat"];
+ weekdays.forEach(name=>{const el=document.createElement("div");el.className="calendar-weekday";el.textContent=name;root.append(el)});
+ const first=new Date(year,month,1).getDay(),count=new Date(year,month+1,0).getDate();
+ for(let i=0;i<first;i++){const blank=document.createElement("div");blank.className="calendar-cell calendar-empty";root.append(blank)}
+ for(let day=1;day<=count;day++){
+  const key=dateKey(year,month,day),items=byDate[key]||[];
+  const cell=document.createElement("button");cell.type="button";cell.className="calendar-cell";
+  const today=new Date();if(key===dateKey(today.getFullYear(),today.getMonth(),today.getDate()))cell.classList.add("is-today");
+  if(items.some(x=>x.status==="incomplete"))cell.classList.add("has-incomplete");
+  else if(items.some(x=>x.status==="complete"))cell.classList.add("has-complete");
+  const num=document.createElement("b");num.className="calendar-date";num.textContent=day;cell.append(num);
+  if(items.length){
+   const names=document.createElement("span");names.className="calendar-count";names.textContent=items.length===1?items[0].full_name:items.length+" employees";cell.append(names);
+   items.slice(0,2).forEach(item=>{const line=document.createElement("small");line.className="calendar-event";line.textContent=(item.check_in||"—")+" → "+(item.check_out||"—");cell.append(line)});
+   if(items.length>2){const more=document.createElement("small");more.className="calendar-more";more.textContent="+"+(items.length-2)+" more";cell.append(more)}
+   const hrs=items.reduce((n,x)=>n+(x.worked_seconds||0),0);if(hrs){const total=document.createElement("small");total.className="calendar-total";total.textContent=fmtHours(hrs);cell.append(total)}
+  }else{const empty=document.createElement("small");empty.className="calendar-no-record";empty.textContent="—";cell.append(empty)}
+  cell.onclick=()=>showCalendarDay(key,items);
+  root.append(cell);
+ }
+ const trailing=(7-((first+count)%7))%7;for(let i=0;i<trailing;i++){const blank=document.createElement("div");blank.className="calendar-cell calendar-empty";root.append(blank)}
+}
+function showCalendarDay(key,items){
+ const panel=$("calendarDayDetail");panel.replaceChildren();
+ const heading=document.createElement("h4");heading.textContent=new Date(key+"T12:00:00").toLocaleDateString("en-IN",{weekday:"long",day:"numeric",month:"long",year:"numeric"});panel.append(heading);
+ if(!items.length){const p=document.createElement("p");p.textContent="No attendance recorded on this date.";panel.append(p);return}
+ items.forEach(item=>{
+  const row=document.createElement("div");row.className="calendar-detail-row";
+  const name=document.createElement("strong");name.textContent=item.full_name+" · "+item.member_code;
+  const times=document.createElement("span");times.textContent="In: "+(item.check_in||"Not recorded")+"  |  Out: "+(item.check_out||"Not recorded");
+  const hours=document.createElement("span");hours.textContent=item.status==="complete"?"Worked: "+fmtHours(item.worked_seconds):"Incomplete attendance — hours not included in total";
+  row.append(name,times,hours);panel.append(row);
+ });
+}
+async function loadReport(){
+ try{
+  const year=calendarMonth.getFullYear(),month=calendarMonth.getMonth();
+  const params=new URLSearchParams({start_date:dateKey(year,month,1),end_date:dateKey(year,month,new Date(year,month+1,0).getDate())});
+  if($("workEmployee").value)params.set("person_id",$("workEmployee").value);
+  const r=await fetch("/api/admin/work-hours?"+params.toString());const d=await r.json();
+  if(!r.ok)throw Error(d.error||"Could not load attendance calendar.");
+  $("memberCount").textContent=d.employees.length+" employees";
+  const select=$("workEmployee"),chosen=select.value;
+  if(!chosen||!Array.from(select.options).some(o=>o.value===chosen)){
+   select.innerHTML='<option value="">All employees</option>';
+   d.employees.forEach(p=>{const o=document.createElement("option");o.value=p.person_id;o.textContent=p.full_name+" · "+p.member_code;select.append(o)});
+   select.value=chosen&&Array.from(select.options).some(o=>o.value===chosen)?chosen:"";
+  }
+  calendarDays=d.days;renderCalendar(d.days,d.employees);
+  $("workReportMsg").textContent=d.days.some(x=>x.status!=="complete")?"Incomplete days are highlighted. Only days with both check-in and check-out count toward total hours.":"Attendance calendar updated.";
+ }catch(e){$("workReportMsg").textContent=e.message}
+}
+$("refresh").onclick=loadReport;
+$("workEmployee").onchange=loadReport;
+$("prevMonth").onclick=()=>{calendarMonth=new Date(calendarMonth.getFullYear(),calendarMonth.getMonth()-1,1);loadReport()};
+$("nextMonth").onclick=()=>{calendarMonth=new Date(calendarMonth.getFullYear(),calendarMonth.getMonth()+1,1);loadReport()};
+$("todayMonth").onclick=()=>{const n=new Date();calendarMonth=new Date(n.getFullYear(),n.getMonth(),1);loadReport()};
+refreshSession();
+$("saveLogo").onclick=async()=>{try{const file=$("orgLogo").files[0];if(!file)throw Error("Choose a logo image first.");if(file.size>3*1024*1024)throw Error("Logo must be smaller than 3 MB.");const form=new FormData();form.append("logo",file);const r=await fetch("/api/admin/branding/logo",{method:"POST",body:form});const d=await r.json();if(!r.ok)throw Error(d.error||"Could not save logo.");applyOrgLogo(d.logo_url);$("brandingMsg").textContent=d.message;$("orgLogo").value=""}catch(e){$("brandingMsg").textContent=e.message}};
+$("removeLogo").onclick=async()=>{try{const r=await fetch("/api/admin/branding/logo",{method:"DELETE"});const d=await r.json();if(!r.ok)throw Error(d.error||"Could not remove logo.");applyOrgLogo(null);$("brandingMsg").textContent=d.message;$("orgLogo").value=""}catch(e){$("brandingMsg").textContent=e.message}};
+$("orgLogo").onchange=()=>{const file=$("orgLogo").files[0];if(!file)return;const url=URL.createObjectURL(file);const preview=$("brandPreview");preview.style.backgroundImage='url("'+url+'")';preview.classList.add("has-logo");preview.innerHTML="";};

@@ -15,7 +15,7 @@ jobs:
         with:
           python-version: "3.11"
       - name: Install test dependencies
-        run: python -m pip install --upgrade pip Flask
+        run: python -m pip install --upgrade pip Flask Pillow
       - name: Python syntax check
         run: python -m py_compile app.py test_api.py
       - name: API smoke tests

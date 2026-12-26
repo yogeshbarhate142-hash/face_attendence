@@ -1,5 +1,6 @@
-import os, sqlite3, uuid, secrets, hmac
+import os, sqlite3, uuid, secrets, hmac, json, math
 import time
+from contextlib import contextmanager
 from collections import defaultdict
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
@@ -7,15 +8,21 @@ from functools import wraps
 from flask import Flask, request, jsonify, render_template, session, redirect, url_for
 from werkzeug.security import generate_password_hash, check_password_hash
 from werkzeug.utils import secure_filename
+from PIL import Image, UnidentifiedImageError
 from deepface import DeepFace
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.path.join(BASE, "attendance.db")
 FACE_DIR = os.path.join(BASE, "private_faces")
+LOGO_DIR = os.path.join(BASE, "static", "org_logos")
 os.makedirs(FACE_DIR, exist_ok=True)
+os.makedirs(LOGO_DIR, exist_ok=True)
 
 app = Flask(__name__)
-app.secret_key = os.environ.get("FLASK_SECRET_KEY") or secrets.token_hex(32)
+configured_secret = os.environ.get("FLASK_SECRET_KEY")
+if os.environ.get("APP_ENV", "").lower() == "production" and not configured_secret:
+    raise RuntimeError("FLASK_SECRET_KEY must be configured in production.")
+app.secret_key = configured_secret or secrets.token_hex(32)
 app.config["MAX_CONTENT_LENGTH"] = 5 * 1024 * 1024
 app.config["SESSION_COOKIE_HTTPONLY"] = True
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
@@ -23,18 +30,27 @@ app.config["SESSION_COOKIE_SECURE"] = os.environ.get("COOKIE_SECURE", "0") == "1
 MODEL = os.getenv("FACE_MODEL", "Facenet512")
 IST = ZoneInfo("Asia/Kolkata")
 
+@contextmanager
 def connect():
-    c = sqlite3.connect(DB_PATH)
+    """Yield a SQLite connection and always commit/rollback and close it."""
+    c = sqlite3.connect(DB_PATH, timeout=10)
     c.row_factory = sqlite3.Row
     c.execute("PRAGMA foreign_keys = ON")
-    return c
+    try:
+        yield c
+        c.commit()
+    except Exception:
+        c.rollback()
+        raise
+    finally:
+        c.close()
 
 def init_db():
     with connect() as c:
         c.executescript("""
         CREATE TABLE IF NOT EXISTS organizations(
           id TEXT PRIMARY KEY, name TEXT NOT NULL, code TEXT UNIQUE NOT NULL,
-          created_at TEXT NOT NULL
+          created_at TEXT NOT NULL, logo_filename TEXT
         );
         CREATE TABLE IF NOT EXISTS admins(
           id TEXT PRIMARY KEY, org_id TEXT NOT NULL UNIQUE,
@@ -44,6 +60,8 @@ def init_db():
         CREATE TABLE IF NOT EXISTS people(
           id TEXT PRIMARY KEY, org_id TEXT NOT NULL, full_name TEXT NOT NULL,
           member_code TEXT NOT NULL, face_path TEXT NOT NULL, created_at TEXT NOT NULL,
+          face_embedding TEXT,
+          face_embedding_model TEXT,
           UNIQUE(org_id, member_code),
           FOREIGN KEY(org_id) REFERENCES organizations(id) ON DELETE CASCADE
         );
@@ -55,6 +73,15 @@ def init_db():
           FOREIGN KEY(org_id) REFERENCES organizations(id) ON DELETE CASCADE
         );
         """)
+        # Backward-compatible migrations for existing installations.
+        org_cols = [row["name"] for row in c.execute("PRAGMA table_info(organizations)").fetchall()]
+        if "logo_filename" not in org_cols:
+            c.execute("ALTER TABLE organizations ADD COLUMN logo_filename TEXT")
+        people_cols = [row["name"] for row in c.execute("PRAGMA table_info(people)").fetchall()]
+        if "face_embedding" not in people_cols:
+            c.execute("ALTER TABLE people ADD COLUMN face_embedding TEXT")
+        if "face_embedding_model" not in people_cols:
+            c.execute("ALTER TABLE people ADD COLUMN face_embedding_model TEXT")
         cols = [row["name"] for row in c.execute("PRAGMA table_info(attendance)").fetchall()]
         if "event_type" not in cols:
             c.execute("ALTER TABLE attendance ADD COLUMN event_type TEXT NOT NULL DEFAULT 'CHECK_IN'")
@@ -78,15 +105,71 @@ def save_image(upload):
     upload.save(path)
     return path
 
-def validate_face(path):
-    DeepFace.extract_faces(img_path=path, detector_backend="opencv",
-                           enforce_detection=True, align=True)
+# Cosine thresholds used by DeepFace's standard model configurations.
+# Deployments should still calibrate these against their own camera samples.
+MODEL_COSINE_THRESHOLDS = {
+    "VGG-Face": 0.40, "Facenet": 0.40, "Facenet512": 0.30,
+    "ArcFace": 0.68, "Dlib": 0.07, "SFace": 0.593,
+    "OpenFace": 0.10, "DeepFace": 0.23, "GhostFaceNet": 0.65,
+}
+FACE_COSINE_THRESHOLD_OVERRIDE = os.getenv("FACE_COSINE_THRESHOLD")
+
+
+def face_cosine_threshold(model_name=MODEL):
+    if FACE_COSINE_THRESHOLD_OVERRIDE:
+        return float(FACE_COSINE_THRESHOLD_OVERRIDE)
+    return MODEL_COSINE_THRESHOLDS.get(model_name, 0.30)
+
+
+def get_face_embedding(path):
+    """Detect one face and create its embedding once using the configured model."""
+    representations = DeepFace.represent(
+        img_path=path, model_name=MODEL, detector_backend="opencv",
+        enforce_detection=True, align=True
+    )
+    if not representations or len(representations) != 1:
+        raise ValueError("Image must contain exactly one detectable face.")
+    embedding = representations[0].get("embedding")
+    if not embedding or not all(math.isfinite(float(v)) for v in embedding):
+        raise ValueError("Could not create a valid face embedding.")
+    return [float(v) for v in embedding]
+
+
+def cosine_distance(left, right):
+    if len(left) != len(right) or not left:
+        return 1.0
+    dot = sum(a * b for a, b in zip(left, right))
+    left_norm = math.sqrt(sum(a * a for a in left))
+    right_norm = math.sqrt(sum(b * b for b in right))
+    if not left_norm or not right_norm:
+        return 1.0
+    return 1.0 - (dot / (left_norm * right_norm))
+
+
+def match_embedding(live_embedding, enrolled_embedding, model_name=MODEL):
+    distance = cosine_distance(live_embedding, enrolled_embedding)
+    return distance <= face_cosine_threshold(model_name), distance
+
+
+def stored_embedding_for(person):
+    """Return an embedding generated by the active model, refreshing stale cache."""
+    cached = person["face_embedding"]
+    cached_model = person["face_embedding_model"] if "face_embedding_model" in person.keys() else None
+    if cached and cached_model == MODEL:
+        try:
+            vector = json.loads(cached)
+            if vector and all(math.isfinite(float(v)) for v in vector):
+                return [float(v) for v in vector], False
+        except (TypeError, ValueError, json.JSONDecodeError):
+            pass
+    vector = get_face_embedding(person["face_path"])
+    return vector, True
+
 
 def match_face(live_path, enrolled_path):
-    result = DeepFace.verify(img1_path=live_path, img2_path=enrolled_path,
-                             model_name=MODEL, detector_backend="opencv",
-                             enforce_detection=True, anti_spoofing=False)
-    return bool(result.get("verified")), float(result.get("distance", 1.0))
+    # Used by the member-code attendance route. Embeddings avoid repeating
+    # face detection and model inference for the enrolled image.
+    return match_embedding(get_face_embedding(live_path), get_face_embedding(enrolled_path))
 
 @app.get("/")
 def index():
@@ -113,7 +196,7 @@ def org_signup():
     code = secrets.token_urlsafe(6).replace("-", "").replace("_", "").upper()[:8]
     try:
         with connect() as c:
-            c.execute("INSERT INTO organizations VALUES(?,?,?,?)",
+            c.execute("INSERT INTO organizations (id,name,code,created_at) VALUES(?,?,?,?)",
                       (org_id, name, code, datetime.now(timezone.utc).isoformat()))
             c.execute("INSERT INTO admins VALUES(?,?,?,?)",
                       (admin_id, org_id, email, generate_password_hash(password)))
@@ -142,24 +225,9 @@ def reset_admin_page():
 
 @app.post("/api/admin/reset-password")
 def reset_admin_password():
-    data = request.get_json(silent=True) or {}
-    reset_key = os.environ.get("ADMIN_RESET_KEY", "")
-    supplied_key = data.get("reset_key") or ""
-    email = (data.get("email") or "").strip().lower()
-    new_password = data.get("new_password") or ""
-    if not reset_key:
-        return jsonify(error="Password recovery is not configured on the server."), 503
-    if not hmac.compare_digest(supplied_key, reset_key):
-        return jsonify(error="Invalid recovery key."), 403
-    if not email or len(new_password) < 12:
-        return jsonify(error="Enter the registered email and a password of at least 12 characters."), 400
-    with connect() as c:
-        row = c.execute("SELECT id FROM admins WHERE email=?", (email,)).fetchone()
-        if not row:
-            return jsonify(error="No admin account found for this email."), 404
-        c.execute("UPDATE admins SET password_hash=? WHERE email=?",
-                  (generate_password_hash(new_password), email))
-    return jsonify(message="Password updated. You can now sign in.")
+    # A shared static recovery key is not safe for account recovery.
+    # Keep the route disabled until a verified, expiring, one-time flow exists.
+    return jsonify(error="Password recovery is temporarily unavailable. Contact your organization operator."), 410
 
 @app.post("/api/admin/logout")
 def admin_logout():
@@ -170,8 +238,56 @@ def admin_logout():
 @admin_required
 def admin_me():
     with connect() as c:
-        org = c.execute("SELECT name, code FROM organizations WHERE id=?", (session["org_id"],)).fetchone()
-    return jsonify(organization=dict(org))
+        org = c.execute("SELECT name, code, logo_filename FROM organizations WHERE id=?", (session["org_id"],)).fetchone()
+    return jsonify(organization={**dict(org), "logo_url": url_for("static", filename="org_logos/" + org["logo_filename"]) if org["logo_filename"] else None})
+
+@app.get("/api/org/branding")
+def organization_branding():
+    code = (request.args.get("code") or "").strip().upper()
+    if not code or len(code) > 32:
+        return jsonify(error="Enter a valid organization code."), 400
+    with connect() as c:
+        org = c.execute("SELECT name, logo_filename FROM organizations WHERE code=?", (code,)).fetchone()
+    if not org:
+        return jsonify(error="Organization not found."), 404
+    return jsonify(name=org["name"], logo_url=url_for("static", filename="org_logos/" + org["logo_filename"]) if org["logo_filename"] else None)
+
+@app.post("/api/admin/branding/logo")
+@admin_required
+def upload_organization_logo():
+    upload = request.files.get("logo")
+    if not upload or not upload.filename:
+        return jsonify(error="Choose a logo image first."), 400
+    try:
+        image = Image.open(upload.stream)
+        image.load()
+        if image.format not in ("PNG", "JPEG", "WEBP"):
+            return jsonify(error="Use a PNG, JPG, or WEBP image."), 400
+        if image.width < 32 or image.height < 32 or image.width > 3000 or image.height > 3000:
+            return jsonify(error="Logo dimensions must be between 32 and 3000 pixels."), 400
+        image.thumbnail((1200, 1200))
+        if image.mode not in ("RGB", "RGBA"):
+            image = image.convert("RGBA")
+        filename = session["org_id"] + ".png"
+        destination = os.path.join(LOGO_DIR, filename)
+        image.save(destination, format="PNG", optimize=True)
+        with connect() as c:
+            c.execute("UPDATE organizations SET logo_filename=? WHERE id=?", (filename, session["org_id"]))
+        return jsonify(message="Organization background logo updated.", logo_url=url_for("static", filename="org_logos/" + filename))
+    except (UnidentifiedImageError, OSError, ValueError):
+        return jsonify(error="That file is not a valid supported image."), 400
+
+@app.delete("/api/admin/branding/logo")
+@admin_required
+def delete_organization_logo():
+    with connect() as c:
+        row = c.execute("SELECT logo_filename FROM organizations WHERE id=?", (session["org_id"],)).fetchone()
+        c.execute("UPDATE organizations SET logo_filename=NULL WHERE id=?", (session["org_id"],))
+    if row and row["logo_filename"]:
+        path = os.path.join(LOGO_DIR, row["logo_filename"])
+        if os.path.isfile(path):
+            os.remove(path)
+    return jsonify(message="Organization logo removed.")
 
 @app.post("/api/admin/members")
 @admin_required
@@ -190,12 +306,14 @@ def add_member():
     path = None
     try:
         path = save_image(face_file)
-        validate_face(path)
+        embedding = get_face_embedding(path)
         person_id = str(uuid.uuid4())
         with connect() as c:
-            c.execute("INSERT INTO people VALUES(?,?,?,?,?,?)",
+            c.execute("""INSERT INTO people
+                         (id,org_id,full_name,member_code,face_path,created_at,face_embedding,face_embedding_model)
+                         VALUES(?,?,?,?,?,?,?,?)""",
                       (person_id, session["org_id"], name, member_code, path,
-                       datetime.now(timezone.utc).isoformat()))
+                       datetime.now(timezone.utc).isoformat(), json.dumps(embedding), MODEL))
         return jsonify(message="Member enrolled.", member_id=person_id)
     except sqlite3.IntegrityError:
         if path and os.path.exists(path):
@@ -240,14 +358,18 @@ def mark_attendance():
     live_path = None
     try:
         live_path = save_image(face_file)
-        validate_face(live_path)
+        live_embedding = get_face_embedding(live_path)
         with connect() as c:
             person = c.execute("""SELECT p.* FROM people p JOIN organizations o ON o.id=p.org_id
                                   WHERE o.code=? AND p.member_code=?""",
                                (org_code, member_code)).fetchone()
             if not person:
                 return jsonify(error="Organization code or member code not found."), 404
-            matched, distance = match_face(live_path, person["face_path"])
+            enrolled_embedding, refreshed = stored_embedding_for(person)
+            matched, distance = match_embedding(live_embedding, enrolled_embedding)
+            if refreshed:
+                c.execute("UPDATE people SET face_embedding=?, face_embedding_model=? WHERE id=?",
+                          (json.dumps(enrolled_embedding), MODEL, person["id"]))
             if not matched:
                 return jsonify(error="Face did not match. Please try again."), 401
             now = datetime.now(timezone.utc).isoformat()
@@ -270,13 +392,13 @@ def kiosk_identify():
     live_path = None
     try:
         live_path = save_image(request.files.get("face"))
-        validate_face(live_path)
+        live_embedding = get_face_embedding(live_path)
         with connect() as c:
             org = c.execute("SELECT id FROM organizations WHERE code=?", (org_code,)).fetchone()
             if not org:
                 return jsonify(error="Organization code not recognized."), 404
             people = c.execute(
-                "SELECT id, full_name, member_code, face_path FROM people WHERE org_id=?",
+                "SELECT id, full_name, member_code, face_path, face_embedding, face_embedding_model FROM people WHERE org_id=?",
                 (org["id"],)
             ).fetchall()
 
@@ -284,13 +406,21 @@ def kiosk_identify():
             return jsonify(error="No members are enrolled for this organization."), 404
 
         matches = []
-        for person in people:
-            try:
-                ok, distance = match_face(live_path, person["face_path"])
-                if ok:
-                    matches.append((distance, person))
-            except Exception:
-                continue
+        # Existing records are upgraded lazily: calculate their embedding once,
+        # persist it, then use fast vector comparisons on all later scans.
+        with connect() as c:
+            for person in people:
+                try:
+                    enrolled_embedding, refreshed = stored_embedding_for(person)
+                    if refreshed:
+                        c.execute("UPDATE people SET face_embedding=?, face_embedding_model=? WHERE id=?",
+                                  (json.dumps(enrolled_embedding), MODEL, person["id"]))
+                    ok, distance = match_embedding(live_embedding, enrolled_embedding)
+                    if ok:
+                        matches.append((distance, person))
+                except (ValueError, TypeError, json.JSONDecodeError):
+                    # Skip corrupt legacy embeddings; do not fail the whole kiosk scan.
+                    continue
 
         if not matches:
             return jsonify(status="no_match",
@@ -348,6 +478,117 @@ def report():
                          (session["org_id"],)).fetchall()
         count = c.execute("SELECT COUNT(*) FROM people WHERE org_id=?", (session["org_id"],)).fetchone()[0]
     return jsonify(member_count=count, records=[dict(r) for r in rows])
+
+
+@app.get("/api/admin/work-hours")
+@admin_required
+def work_hours_report():
+    """Organization-scoped daily attendance and paired work-duration report."""
+    start_date = (request.args.get("start_date") or "").strip()
+    end_date = (request.args.get("end_date") or "").strip()
+    person_id = (request.args.get("person_id") or "").strip()
+    for value in (start_date, end_date):
+        if value:
+            try:
+                datetime.strptime(value, "%Y-%m-%d")
+            except ValueError:
+                return jsonify(error="Dates must use YYYY-MM-DD format."), 400
+    if start_date and end_date and start_date > end_date:
+        return jsonify(error="Start date must be on or before end date."), 400
+
+    params = [session["org_id"]]
+    where = ["p.org_id=?"]
+    if person_id:
+        where.append("p.id=?")
+        params.append(person_id)
+
+    with connect() as c:
+        people = c.execute(
+            "SELECT id, full_name, member_code FROM people WHERE org_id=? ORDER BY full_name",
+            (session["org_id"],)
+        ).fetchall()
+        rows = c.execute("""
+            SELECT p.id AS person_id, p.full_name, p.member_code,
+                   a.event_type, a.marked_at
+            FROM attendance a
+            JOIN people p ON p.id=a.person_id
+            WHERE """ + " AND ".join(where) + """
+            ORDER BY p.full_name, a.marked_at
+        """, params).fetchall()
+
+    # Attendance timestamps from the kiosk are stored with Asia/Kolkata offsets.
+    # Older records may be UTC; normalize all rows to the organization's IST day.
+    grouped = {}
+    for row in rows:
+        try:
+            stamp = datetime.fromisoformat(row["marked_at"])
+            if stamp.tzinfo is None:
+                stamp = stamp.replace(tzinfo=timezone.utc)
+            local = stamp.astimezone(IST)
+        except (TypeError, ValueError):
+            continue
+        local_day = local.date().isoformat()
+        if start_date and local_day < start_date:
+            continue
+        if end_date and local_day > end_date:
+            continue
+        key = (row["person_id"], local_day)
+        grouped.setdefault(key, []).append({
+            "event_type": row["event_type"],
+            "time": local.strftime("%H:%M:%S"),
+            "timestamp": local
+        })
+
+    daily = []
+    totals = {p["id"]: {"days_worked": 0, "completed_days": 0, "total_seconds": 0,
+                        "incomplete_days": 0} for p in people}
+    for (pid, day), events in sorted(grouped.items(), key=lambda item: (item[0][1], item[0][0]), reverse=True):
+        events.sort(key=lambda event: event["timestamp"])
+        checkins = [e for e in events if e["event_type"] == "CHECK_IN"]
+        checkouts = [e for e in events if e["event_type"] == "CHECK_OUT"]
+        first_in = checkins[0] if checkins else None
+        last_out = checkouts[-1] if checkouts else None
+        seconds = 0
+        if first_in and last_out and last_out["timestamp"] > first_in["timestamp"]:
+            seconds = int((last_out["timestamp"] - first_in["timestamp"]).total_seconds())
+        state = "complete" if first_in and last_out else ("incomplete" if first_in or last_out else "no_check_in")
+        t = totals[pid]
+        if first_in:
+            t["days_worked"] += 1
+        if state == "complete":
+            t["completed_days"] += 1
+            t["total_seconds"] += seconds
+        else:
+            t["incomplete_days"] += 1
+        person = next(p for p in people if p["id"] == pid)
+        daily.append({
+            "person_id": pid, "full_name": person["full_name"], "member_code": person["member_code"],
+            "date": day, "check_in": first_in["time"] if first_in else None,
+            "check_out": last_out["time"] if last_out else None,
+            "worked_seconds": seconds, "status": state
+        })
+
+    summary = []
+    for person in people:
+        t = totals[person["id"]]
+        if person_id and person["id"] != person_id:
+            continue
+        summary.append({
+            "person_id": person["id"], "full_name": person["full_name"],
+            "member_code": person["member_code"], **t,
+            "total_hours": round(t["total_seconds"] / 3600, 2)
+        })
+    return jsonify(timezone="Asia/Kolkata", employees=summary, days=daily)
+
+@app.after_request
+def add_security_headers(response):
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("Permissions-Policy", "camera=(self), microphone=(), geolocation=()")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    if request.is_secure:
+        response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+    return response
 
 @app.get("/health")
 def health():

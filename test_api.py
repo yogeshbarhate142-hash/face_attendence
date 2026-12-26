@@ -2,9 +2,11 @@ import importlib
 import os
 import sys
 import tempfile
+import io
 import types
 import unittest
 from unittest.mock import MagicMock
+from PIL import Image
 
 # Stub DeepFace so API smoke tests do not download ML models.
 deepface_module = types.ModuleType("deepface")
@@ -19,7 +21,9 @@ class ApiSmokeTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         attendance_app.DB_PATH = os.path.join(self.tmp.name, "test.db")
         attendance_app.FACE_DIR = os.path.join(self.tmp.name, "faces")
+        attendance_app.LOGO_DIR = os.path.join(self.tmp.name, "logos")
         os.makedirs(attendance_app.FACE_DIR, exist_ok=True)
+        os.makedirs(attendance_app.LOGO_DIR, exist_ok=True)
         attendance_app.init_db()
         attendance_app.app.config.update(TESTING=True, SECRET_KEY="test-secret")
         self.client = attendance_app.app.test_client()
@@ -27,10 +31,46 @@ class ApiSmokeTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def test_face_embedding_cosine_match(self):
+        distance = attendance_app.cosine_distance([1.0, 0.0], [1.0, 0.0])
+        self.assertAlmostEqual(distance, 0.0)
+        matched, distance = attendance_app.match_embedding([1.0, 0.0], [1.0, 0.0])
+        self.assertTrue(matched)
+        self.assertAlmostEqual(distance, 0.0)
+        matched, _ = attendance_app.match_embedding([1.0, 0.0], [0.0, 1.0])
+        self.assertFalse(matched)
+
+    def test_people_table_has_embedding_column(self):
+        with attendance_app.connect() as conn:
+            columns = [row["name"] for row in conn.execute("PRAGMA table_info(people)")]
+        self.assertIn("face_embedding", columns)
+        self.assertIn("face_embedding_model", columns)
+
+    def test_model_specific_cosine_thresholds(self):
+        self.assertEqual(attendance_app.face_cosine_threshold("Facenet512"), 0.30)
+        self.assertEqual(attendance_app.face_cosine_threshold("VGG-Face"), 0.40)
+        self.assertEqual(attendance_app.face_cosine_threshold("ArcFace"), 0.68)
+
     def test_health_endpoint(self):
         response = self.client.get("/health")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.get_json(), {"status": "ok"})
+        self.assertEqual(response.headers.get("X-Content-Type-Options"), "nosniff")
+        self.assertEqual(response.headers.get("X-Frame-Options"), "DENY")
+
+    def test_sqlite_connection_closes_after_context(self):
+        with attendance_app.connect() as conn:
+            conn.execute("SELECT 1")
+        with self.assertRaises(Exception):
+            conn.execute("SELECT 1")
+
+    def test_unsafe_static_key_password_recovery_is_disabled(self):
+        response = self.client.post("/api/admin/reset-password", json={
+            "reset_key": "anything",
+            "email": "admin@example.com",
+            "new_password": "NewStrongPassword123"
+        })
+        self.assertEqual(response.status_code, 410)
 
     def test_signup_validation(self):
         response = self.client.post("/api/org/signup", json={"org_name": "", "email": "", "password": "short"})
@@ -53,6 +93,70 @@ class ApiSmokeTests(unittest.TestCase):
         report = self.client.get("/api/admin/report")
         self.assertEqual(report.status_code, 200)
         self.assertEqual(report.get_json()["member_count"], 0)
+
+    def test_organization_logo_upload_and_branding_lookup(self):
+        signup = self.client.post("/api/org/signup", json={
+            "org_name": "Brand Test Org",
+            "email": "brand@example.com",
+            "password": "StrongPassword123"
+        })
+        self.assertEqual(signup.status_code, 200)
+        code = signup.get_json()["organization_code"]
+
+        buffer = io.BytesIO()
+        Image.new("RGBA", (96, 96), (20, 120, 90, 255)).save(buffer, format="PNG")
+        buffer.seek(0)
+        upload = self.client.post("/api/admin/branding/logo", data={
+            "logo": (buffer, "brand.png")
+        }, content_type="multipart/form-data")
+        self.assertEqual(upload.status_code, 200)
+        self.assertTrue(upload.get_json()["logo_url"].endswith(".png"))
+
+        branding = self.client.get("/api/org/branding?code=" + code)
+        self.assertEqual(branding.status_code, 200)
+        self.assertEqual(branding.get_json()["name"], "Brand Test Org")
+        self.assertIsNotNone(branding.get_json()["logo_url"])
+
+        remove = self.client.delete("/api/admin/branding/logo")
+        self.assertEqual(remove.status_code, 200)
+        self.assertIsNone(self.client.get("/api/org/branding?code=" + code).get_json()["logo_url"])
+
+    def test_work_hours_calendar_report_pairs_checkin_and_checkout(self):
+        signup = self.client.post("/api/org/signup", json={
+            "org_name": "Calendar Org",
+            "email": "calendar@example.com",
+            "password": "StrongPassword123"
+        })
+        self.assertEqual(signup.status_code, 200)
+        with self.client.session_transaction() as sess:
+            org_id = sess["org_id"]
+        with attendance_app.connect() as conn:
+            conn.execute("""INSERT INTO people
+                (id,org_id,full_name,member_code,face_path,created_at)
+                VALUES(?,?,?,?,?,?)""",
+                ("calendar-person", org_id, "Asha", "EMP-1", "unused.jpg", "2026-12-01T00:00:00+05:30"))
+            conn.execute("""INSERT INTO attendance(person_id,org_id,event_type,marked_at)
+                VALUES(?,?,?,?)""",
+                ("calendar-person", org_id, "CHECK_IN", "2026-12-02T09:00:00+05:30"))
+            conn.execute("""INSERT INTO attendance(person_id,org_id,event_type,marked_at)
+                VALUES(?,?,?,?)""",
+                ("calendar-person", org_id, "CHECK_OUT", "2026-12-02T17:30:00+05:30"))
+            conn.execute("""INSERT INTO attendance(person_id,org_id,event_type,marked_at)
+                VALUES(?,?,?,?)""",
+                ("calendar-person", org_id, "CHECK_IN", "2026-12-03T09:15:00+05:30"))
+        response = self.client.get("/api/admin/work-hours?start_date=2026-12-01&end_date=2026-12-31")
+        self.assertEqual(response.status_code, 200)
+        data = response.get_json()
+        self.assertEqual(data["employees"][0]["days_worked"], 2)
+        self.assertEqual(data["employees"][0]["completed_days"], 1)
+        self.assertEqual(data["employees"][0]["total_seconds"], 30600)
+        self.assertEqual(data["employees"][0]["incomplete_days"], 1)
+        self.assertEqual(len(data["days"]), 2)
+        self.assertEqual(data["days"][0]["date"], "2026-12-03")
+        self.assertEqual(data["days"][0]["status"], "incomplete")
+        self.assertEqual(data["days"][1]["check_in"], "09:00:00")
+        self.assertEqual(data["days"][1]["check_out"], "17:30:00")
+        self.assertEqual(data["days"][1]["worked_seconds"], 30600)
 
     def test_admin_endpoints_require_login(self):
         self.assertEqual(self.client.get("/api/admin/me").status_code, 401)
