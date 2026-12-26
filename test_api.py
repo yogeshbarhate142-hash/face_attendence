@@ -7,6 +7,7 @@ import types
 import unittest
 from unittest.mock import MagicMock
 from PIL import Image
+from werkzeug.datastructures import FileStorage
 
 # Stub DeepFace so API smoke tests do not download ML models.
 deepface_module = types.ModuleType("deepface")
@@ -36,9 +37,8 @@ class ApiSmokeTests(unittest.TestCase):
         source = io.BytesIO()
         Image.new("RGB", (1600, 1200), (80, 120, 160)).save(source, format="PNG")
         source.seek(0)
-        source.filename = "large-face.png"
-        source.mimetype = "image/png"
-        path = attendance_app.save_image(source)
+        upload = FileStorage(stream=source, filename="large-face.png", content_type="image/png")
+        path = attendance_app.save_image(upload)
         try:
             with Image.open(path) as saved:
                 self.assertEqual(saved.format, "JPEG")
