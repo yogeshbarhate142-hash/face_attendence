@@ -122,3 +122,12 @@ button.calendar-cell:hover{border-color:#a78bfa80;background:#171b2e}
 .kiosk-success-notice.show{opacity:1;visibility:visible}
 .kiosk-success-notice strong{font:700 clamp(24px,5vw,38px) 'Space Grotesk',sans-serif;color:#8fffc1;text-shadow:0 0 22px #65e6a766}
 .kiosk-success-notice span{font:600 clamp(18px,3vw,25px) 'DM Sans',sans-serif;color:#fff}
+
+/* Local alignment is preliminary; green requires server-side liveness approval. */
+.kiosk-frame.face-aligned .scan-oval{border-color:#facc15;box-shadow:0 0 0 999px #07091228,0 0 15px #facc1570;animation:none}
+.kiosk-frame.face-aligned .camera-corner{border-color:#facc15}
+.kiosk-frame.face-aligned .scan-guide span{color:#fde68a}
+.kiosk-frame.face-checking .scan-oval{border-color:#facc15;box-shadow:0 0 0 999px #07091228,0 0 18px #facc1590;animation:face-green-pulse 1s ease-in-out infinite}
+.kiosk-frame.face-checking .camera-corner{border-color:#facc15}
+.kiosk-frame.face-checking .scan-guide span{color:#fde68a}
+.kiosk-frame.face-good .scan-guide span{color:#8fffc1}
