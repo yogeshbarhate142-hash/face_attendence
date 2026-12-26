@@ -51,6 +51,22 @@ class ApiSmokeTests(unittest.TestCase):
         response = self.client.get("/health")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.get_json(), {"status": "ok"})
+        self.assertEqual(response.headers.get("X-Content-Type-Options"), "nosniff")
+        self.assertEqual(response.headers.get("X-Frame-Options"), "DENY")
+
+    def test_sqlite_connection_closes_after_context(self):
+        with attendance_app.connect() as conn:
+            conn.execute("SELECT 1")
+        with self.assertRaises(Exception):
+            conn.execute("SELECT 1")
+
+    def test_unsafe_static_key_password_recovery_is_disabled(self):
+        response = self.client.post("/api/admin/reset-password", json={
+            "reset_key": "anything",
+            "email": "admin@example.com",
+            "new_password": "NewStrongPassword123"
+        })
+        self.assertEqual(response.status_code, 410)
 
     def test_signup_validation(self):
         response = self.client.post("/api/org/signup", json={"org_name": "", "email": "", "password": "short"})
