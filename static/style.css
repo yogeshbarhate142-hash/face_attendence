@@ -50,3 +50,17 @@ body.premium{--bg:#090b16;--surface:#111525;--surface2:#151a2b;--line:#252b40;--
 .branding-actions button{margin:0}
 .branding-actions .full-button{width:auto}
 @media(max-width:600px){.brand-preview{width:90px;height:90px;flex-basis:90px}.branding-controls{align-items:flex-start}.branding-actions button{width:100%}}
+
+
+/* Organization work-hours report */
+.report-filters{display:grid;grid-template-columns:2fr 1fr 1fr auto;gap:14px;align-items:end;margin:18px 0 24px}
+.report-filters label{display:flex;flex-direction:column;gap:7px;font-size:.85rem;color:var(--muted,#aab0c5)}
+.report-filters input,.report-filters select{min-width:0;width:100%;padding:12px;border:1px solid rgba(255,255,255,.13);border-radius:10px;background:rgba(255,255,255,.05);color:inherit}
+.report-filters select option{color:#111}
+.report h4{margin:22px 0 10px}
+.table-wrap{width:100%;overflow-x:auto;margin-bottom:18px}
+.work-table{width:100%;border-collapse:collapse;min-width:650px;text-align:left}
+.work-table th,.work-table td{padding:12px 14px;border-bottom:1px solid rgba(255,255,255,.09);white-space:nowrap}
+.work-table th{font-size:.75rem;text-transform:uppercase;letter-spacing:.06em;color:var(--muted,#aab0c5)}
+.work-table td{font-size:.9rem}
+@media(max-width:760px){.report-filters{grid-template-columns:1fr 1fr}.report-filters label:first-child{grid-column:1/-1}.report-filters button{grid-column:1/-1}}
