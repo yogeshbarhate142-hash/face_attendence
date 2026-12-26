@@ -102,3 +102,23 @@ button.calendar-cell:hover{border-color:#a78bfa80;background:#171b2e}
 .calendar-detail-row strong{color:#eeeaff}.calendar-detail-row span{color:#9ba5bd}
 @media(max-width:760px){.calendar-toolbar{align-items:stretch;flex-direction:column}.calendar-employee{min-width:0}.attendance-calendar{gap:4px}.calendar-cell{min-height:82px;padding:6px 4px;border-radius:8px}.calendar-event{font-size:8px}.calendar-count{font-size:8px}.calendar-total{font-size:8px}.work-metric{padding:12px}.work-metric strong{font-size:19px}}
 @media(max-width:420px){.calendar-weekday{font-size:8px}.calendar-cell{min-height:68px}.calendar-event{display:none}.calendar-count{max-width:100%}.calendar-month-nav h4{min-width:120px;font-size:15px}}
+
+/* Live kiosk face-position feedback: red while adjusting, pulsing green when aligned. */
+.kiosk-frame .scan-oval{border:2px solid #ff5964;box-shadow:0 0 0 999px #07091235,0 0 14px #ff596455;transition:border-color .15s,box-shadow .15s}
+.kiosk-frame.face-bad .scan-oval{border-color:#ff5964;animation:face-red-pulse 1.2s ease-in-out infinite}
+.kiosk-frame.face-good .scan-oval{border:2px solid #65e6a7;box-shadow:0 0 0 999px #07091222,0 0 18px #65e6a7a0;animation:face-green-pulse .8s ease-in-out infinite}
+.kiosk-frame.face-good .camera-corner{border-color:#65e6a7;filter:drop-shadow(0 0 5px #65e6a7)}
+.kiosk-frame.face-bad .camera-corner{border-color:#ff5964}
+.kiosk-frame.face-good .scan-guide span{color:#8fffc1}
+.kiosk-frame.face-bad .scan-guide span{color:#ff8d95}
+@keyframes face-green-pulse{0%,100%{box-shadow:0 0 0 999px #07091222,0 0 8px #65e6a760}50%{box-shadow:0 0 0 999px #07091222,0 0 24px #65e6a7}}
+@keyframes face-red-pulse{0%,100%{box-shadow:0 0 0 999px #07091235,0 0 6px #ff596440}50%{box-shadow:0 0 0 999px #07091235,0 0 18px #ff5964a0}}
+
+/* A complete animated green ring confirms good face alignment. */
+.kiosk-frame.face-good .scan-oval{position:relative;border-color:#65e6a7;box-shadow:0 0 0 999px #07091222,0 0 18px #65e6a7a0}
+.kiosk-frame.face-good .scan-oval::after{content:"";position:absolute;inset:-7px;border-radius:50%;padding:3px;background:conic-gradient(from 0deg,#65e6a7 0deg,#b8ffda 75deg,#65e6a7 180deg,#b8ffda 285deg,#65e6a7 360deg);-webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;mask-composite:exclude;filter:drop-shadow(0 0 5px #65e6a7);animation:face-ring-turn 2.4s linear infinite}
+@keyframes face-ring-turn{to{transform:rotate(360deg)}}
+.kiosk-success-notice{position:absolute;z-index:5;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;background:#07110ee8;opacity:0;visibility:hidden;pointer-events:none;transition:opacity .12s ease}
+.kiosk-success-notice.show{opacity:1;visibility:visible}
+.kiosk-success-notice strong{font:700 clamp(24px,5vw,38px) 'Space Grotesk',sans-serif;color:#8fffc1;text-shadow:0 0 22px #65e6a766}
+.kiosk-success-notice span{font:600 clamp(18px,3vw,25px) 'DM Sans',sans-serif;color:#fff}

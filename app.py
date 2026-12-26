@@ -8,7 +8,7 @@ from functools import wraps
 from flask import Flask, request, jsonify, render_template, session, redirect, url_for
 from werkzeug.security import generate_password_hash, check_password_hash
 from werkzeug.utils import secure_filename
-from PIL import Image, UnidentifiedImageError
+from PIL import Image, ImageOps, UnidentifiedImageError
 from deepface import DeepFace
 
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -95,6 +95,11 @@ def admin_required(fn):
     return wrapper
 
 def save_image(upload):
+    """Validate and normalize face captures before sending them to DeepFace.
+
+    A bounded 640px image is sufficient for face embeddings and avoids running
+    the detector over full-resolution phone-camera frames on small instances.
+    """
     if not upload or not upload.filename:
         raise ValueError("A camera image is required.")
     mimetype = (upload.mimetype or "").lower()
@@ -102,7 +107,20 @@ def save_image(upload):
         raise ValueError("Uploaded file must be an image.")
     filename = secure_filename(uuid.uuid4().hex + ".jpg")
     path = os.path.join(FACE_DIR, filename)
-    upload.save(path)
+    try:
+        image = Image.open(upload.stream)
+        image.load()
+        if image.format not in ("JPEG", "PNG", "WEBP"):
+            raise ValueError("Use a JPG, PNG, or WEBP face image.")
+        image = ImageOps.exif_transpose(image)
+        image.thumbnail((640, 640), Image.Resampling.LANCZOS)
+        if image.mode != "RGB":
+            image = image.convert("RGB")
+        image.save(path, format="JPEG", quality=82, optimize=True)
+    except (UnidentifiedImageError, OSError) as exc:
+        if os.path.exists(path):
+            os.remove(path)
+        raise ValueError("Uploaded file is not a valid supported image.") from exc
     return path
 
 # Cosine thresholds used by DeepFace's standard model configurations.
@@ -390,9 +408,12 @@ def kiosk_identify():
     """
     org_code = (request.form.get("org_code") or "").strip().upper()
     live_path = None
+    scan_started = time.perf_counter()
     try:
         live_path = save_image(request.files.get("face"))
+        embedding_started = time.perf_counter()
         live_embedding = get_face_embedding(live_path)
+        embedding_ms = (time.perf_counter() - embedding_started) * 1000
         with connect() as c:
             org = c.execute("SELECT id FROM organizations WHERE code=?", (org_code,)).fetchone()
             if not org:
@@ -406,6 +427,7 @@ def kiosk_identify():
             return jsonify(error="No members are enrolled for this organization."), 404
 
         matches = []
+        legacy_refreshed = 0
         # Existing records are upgraded lazily: calculate their embedding once,
         # persist it, then use fast vector comparisons on all later scans.
         with connect() as c:
@@ -413,6 +435,7 @@ def kiosk_identify():
                 try:
                     enrolled_embedding, refreshed = stored_embedding_for(person)
                     if refreshed:
+                        legacy_refreshed += 1
                         c.execute("UPDATE people SET face_embedding=?, face_embedding_model=? WHERE id=?",
                                   (json.dumps(enrolled_embedding), MODEL, person["id"]))
                     ok, distance = match_embedding(live_embedding, enrolled_embedding)
@@ -423,6 +446,10 @@ def kiosk_identify():
                     continue
 
         if not matches:
+            app.logger.info(
+                "Kiosk verification timing: total_ms=%.0f live_embedding_ms=%.0f candidates=%d legacy_refreshed=%d",
+                (time.perf_counter() - scan_started) * 1000, embedding_ms, len(people), legacy_refreshed
+            )
             return jsonify(status="no_match",
                            message="Face not recognized. Please try again or ask an administrator."), 200
 
@@ -457,6 +484,10 @@ def kiosk_identify():
                 VALUES(?,?,?,?)
             """, (best["id"], org["id"], event_type, now_iso))
 
+        app.logger.info(
+            "Kiosk verification timing: total_ms=%.0f live_embedding_ms=%.0f candidates=%d legacy_refreshed=%d",
+            (time.perf_counter() - scan_started) * 1000, embedding_ms, len(people), legacy_refreshed
+        )
         label = "Check-in" if event_type == "CHECK_IN" else "Check-out"
         return jsonify(status="success", event_type=event_type, event_label=label,
                        message=f"{label} recorded successfully.",

@@ -7,6 +7,7 @@ import types
 import unittest
 from unittest.mock import MagicMock
 from PIL import Image
+from werkzeug.datastructures import FileStorage
 
 # Stub DeepFace so API smoke tests do not download ML models.
 deepface_module = types.ModuleType("deepface")
@@ -30,6 +31,22 @@ class ApiSmokeTests(unittest.TestCase):
 
     def tearDown(self):
         self.tmp.cleanup()
+
+    def test_face_capture_is_normalized_to_bounded_jpeg(self):
+        os.makedirs(attendance_app.FACE_DIR, exist_ok=True)
+        source = io.BytesIO()
+        Image.new("RGB", (1600, 1200), (80, 120, 160)).save(source, format="PNG")
+        source.seek(0)
+        upload = FileStorage(stream=source, filename="large-face.png", content_type="image/png")
+        path = attendance_app.save_image(upload)
+        try:
+            with Image.open(path) as saved:
+                self.assertEqual(saved.format, "JPEG")
+                self.assertLessEqual(max(saved.size), 640)
+                self.assertEqual(saved.mode, "RGB")
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
 
     def test_face_embedding_cosine_match(self):
         distance = attendance_app.cosine_distance([1.0, 0.0], [1.0, 0.0])

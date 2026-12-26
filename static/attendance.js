@@ -1,12 +1,77 @@
 const $=id=>document.getElementById(id);
 function cameraError(e){if(e.name==="NotAllowedError")return "Camera permission denied. Allow camera access in your browser settings, then reload this page.";if(e.name==="NotFoundError")return "No camera found on this device.";if(e.name==="NotReadableError")return "Camera is busy in another app. Close other camera apps and try again.";if(e.name==="OverconstrainedError")return "This camera is unavailable. Try switching cameras.";return e.message||"Could not start camera. Check HTTPS and camera permission.";}
-async function startCam(videoId,facing="user"){const v=$(videoId);const s=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:facing}},audio:false});v.srcObject=s;await v.play();return v}
-function snap(v){if(!v||!v.videoWidth)throw Error("Enable camera and wait until video appears.");const c=document.createElement("canvas");c.width=v.videoWidth;c.height=v.videoHeight;c.getContext("2d").drawImage(v,0,0);return new Promise(resolve=>c.toBlob(resolve,"image/jpeg",.9))}
-let kioskStream=null,kioskBusy=false,kioskFacing="user",kioskTimer=null,kioskAutoEnabled=false;
+async function startCam(videoId,facing="user"){const v=$(videoId);const s=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:facing},width:{ideal:640},height:{ideal:480},frameRate:{ideal:15,max:20}},audio:false});v.srcObject=s;await v.play();if(videoId==="kioskVideo")startFaceGuide(v);return v}
+function snap(v){if(!v||!v.videoWidth)throw Error("Enable camera and wait until video appears.");const scale=Math.min(1,640/Math.max(v.videoWidth,v.videoHeight));const c=document.createElement("canvas");c.width=Math.max(1,Math.round(v.videoWidth*scale));c.height=Math.max(1,Math.round(v.videoHeight*scale));c.getContext("2d").drawImage(v,0,0,c.width,c.height);return new Promise(resolve=>c.toBlob(resolve,"image/jpeg",.78))}
+let kioskStream=null,kioskBusy=false,kioskFacing="user",kioskTimer=null,kioskAutoEnabled=false,faceDetector=null,faceGuideFrame=null,faceGuideLastRun=0,faceGuideReady=false;
+async function startFaceGuide(video){
+  stopFaceGuideLoop();
+  const oval=$("scanOval"),guide=$("scanGuideText"),frame=oval?.closest(".camera-frame");
+  if(!oval||!guide||!frame)return;
+  frame.classList.remove("face-good","face-bad");
+  guide.textContent="LOADING FACE POSITION GUIDE";
+  try{
+    if(!faceDetector){
+      const vision=await import("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/+esm");
+      const fileset=await vision.FilesetResolver.forVisionTasks("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm");
+      faceDetector=await vision.FaceDetector.createFromOptions(fileset,{baseOptions:{modelAssetPath:"https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite"},runningMode:"VIDEO",minDetectionConfidence:.55});
+    }
+    faceGuideReady=true;
+    guide.textContent="ONE PERSON · CENTER YOUR FACE";
+    const tick=now=>{
+      if(!video.srcObject||video.paused||video.readyState<2)return;
+      if(now-faceGuideLastRun>=125){
+        faceGuideLastRun=now;
+        try{
+          const result=faceDetector.detectForVideo(video,now);
+          const faces=result.detections||[];
+          let good=false;
+          if(faces.length===1){
+            const b=faces[0].boundingBox,w=video.videoWidth,h=video.videoHeight;
+            const cx=(b.originX+b.width/2)/w,cy=(b.originY+b.height/2)/h;
+            const fw=b.width/w,fh=b.height/h;
+            good=cx>=.36&&cx<=.64&&cy>=.30&&cy<=.70&&fw>=.16&&fw<=.48&&fh>=.25&&fh<=.76;
+          }
+          frame.classList.toggle("face-good",good);
+          frame.classList.toggle("face-bad",!good);
+          guide.textContent=faces.length>1?"ONLY ONE FACE IN FRAME":faces.length===0?"NO FACE DETECTED · MOVE INTO FRAME":good?"GOOD POSITION · HOLD STILL":"ADJUST FACE · CENTER AND MOVE CLOSER";
+        }catch(e){
+          frame.classList.remove("face-good");frame.classList.add("face-bad");
+          guide.textContent="FACE POSITION CHECK UNAVAILABLE";
+        }
+      }
+      faceGuideFrame=requestAnimationFrame(tick);
+    };
+    faceGuideFrame=requestAnimationFrame(tick);
+  }catch(e){
+    faceGuideReady=false;frame.classList.remove("face-good");frame.classList.add("face-bad");
+    guide.textContent="FACE GUIDE UNAVAILABLE · USE FRAME MANUALLY";
+    console.warn("Face positioning guide could not load:",e);
+  }
+}
+function stopFaceGuideLoop(){
+  if(faceGuideFrame)cancelAnimationFrame(faceGuideFrame);
+  faceGuideFrame=null;
+}
+
+function showKioskSuccess(firstName){
+  const frame=$("kioskVideo")?.closest(".camera-frame");
+  if(!frame)return;
+  let notice=$("kioskSuccessNotice");
+  if(!notice){notice=document.createElement("div");notice.id="kioskSuccessNotice";notice.className="kiosk-success-notice";notice.setAttribute("role","status");notice.setAttribute("aria-live","polite");frame.appendChild(notice);}
+  notice.textContent="";
+  const heading=document.createElement("strong");heading.textContent="Thank you!";
+  const name=document.createElement("span");name.textContent=firstName;
+  notice.append(heading,name);
+  notice.classList.remove("show");
+  void notice.offsetWidth;
+  notice.classList.add("show");
+  if(notice.hideTimer)clearTimeout(notice.hideTimer);
+  notice.hideTimer=setTimeout(()=>notice.classList.remove("show"),1000);
+}
 function stopAutoKiosk(message="Automatic scanning stopped."){kioskAutoEnabled=false;if(kioskTimer){clearInterval(kioskTimer);kioskTimer=null}$("kioskScan").textContent="Start scanning";$("kioskMsg").textContent=message}
 $("cameraFlip").onclick=async()=>{try{if(kioskStream)kioskStream.getTracks().forEach(t=>t.stop());kioskFacing=kioskFacing==="environment"?"user":"environment";kioskStream=await startCam("kioskVideo",kioskFacing);$("cameraFlip").textContent=kioskFacing==="environment"?"Use front camera":"Use rear camera";$("kioskMsg").textContent="Camera switched. Position one person in the camera area."}catch(e){$("kioskMsg").textContent=cameraError(e)}};
 $("kioskCamera").onclick=async()=>{try{if(kioskStream)kioskStream.getTracks().forEach(t=>t.stop());kioskStream=await startCam("kioskVideo",kioskFacing);$("kioskMsg").textContent="Camera ready. Press Start when the kiosk is ready."}catch(e){$("kioskMsg").textContent=cameraError(e)}};
-async function kioskScanOnce(){if(kioskBusy||!kioskAutoEnabled)return;kioskBusy=true;try{const code=$("kioskOrg").value.trim();if(!code)throw Error("Enter the organization code.");const f=new FormData();f.append("org_code",code);f.append("face",await snap($("kioskVideo")),"kiosk.jpg");const r=await fetch("/api/kiosk/identify",{method:"POST",body:f});const d=await r.json();if(!r.ok)throw Error(d.error||"Kiosk scan failed.");if(d.status==="success"){const time=new Date(d.marked_at).toLocaleTimeString("en-IN",{timeZone:"Asia/Kolkata"});$("kioskMsg").textContent="✓ "+d.event_label+": "+d.member+" · "+time+" IST";stopAutoKiosk("✓ "+d.event_label+" recorded for "+d.member+". Ready for the next person.");return}else if(d.status==="already_completed"||d.status==="already_marked"){stopAutoKiosk(d.message+(d.member?" · "+d.member:""));return}else{$("kioskMsg").textContent=d.message||"No match. Keep one face centered and try again."}}catch(e){$("kioskMsg").textContent=e.message;if(e.message.includes("Enter the organization code"))stopAutoKiosk(e.message)}finally{kioskBusy=false}}
+async function kioskScanOnce(){if(kioskBusy||!kioskAutoEnabled)return;kioskBusy=true;try{const code=$("kioskOrg").value.trim();if(!code)throw Error("Enter the organization code.");const f=new FormData();f.append("org_code",code);f.append("face",await snap($("kioskVideo")),"kiosk.jpg");const r=await fetch("/api/kiosk/identify",{method:"POST",body:f});const d=await r.json();if(!r.ok)throw Error(d.error||"Kiosk scan failed.");if(d.status==="success"){const time=new Date(d.marked_at).toLocaleTimeString("en-IN",{timeZone:"Asia/Kolkata"});const fullName=String(d.member||"").trim();const firstName=fullName.split(/\s+/)[0]||"there";$("kioskMsg").textContent="✓ "+d.event_label+": "+fullName+" · "+time+" IST";showKioskSuccess(firstName);stopAutoKiosk("✓ "+d.event_label+" recorded for "+fullName+". Ready for the next person.");return}else if(d.status==="already_completed"||d.status==="already_marked"){stopAutoKiosk(d.message+(d.member?" · "+d.member:""));return}else{$("kioskMsg").textContent=d.message||"No match. Keep one face centered and try again."}}catch(e){$("kioskMsg").textContent=e.message;if(e.message.includes("Enter the organization code"))stopAutoKiosk(e.message)}finally{kioskBusy=false}}
 $("kioskScan").onclick=async()=>{if(kioskAutoEnabled){stopAutoKiosk();return}if(!kioskStream){$("kioskMsg").textContent="Enable the camera first.";return}if(!$("kioskOrg").value.trim()){$("kioskMsg").textContent="Enter the organization code first.";return}kioskAutoEnabled=true;$("kioskScan").textContent="Stop scanning";$("kioskMsg").textContent="Scanning is active. Only one person should stand in the camera area.";await kioskScanOnce();if(kioskAutoEnabled)kioskTimer=setInterval(kioskScanOnce,3000)};
 async function loadOrganizationBranding(){const code=$("kioskOrg").value.trim();if(!code){document.documentElement.style.setProperty("--org-bg-image","none");return;}try{const r=await fetch("/api/org/branding?code="+encodeURIComponent(code));const d=await r.json();if(!r.ok)throw Error(d.error);document.documentElement.style.setProperty("--org-bg-image",d.logo_url?'url("'+d.logo_url.replace(/["\\\\]/g,"")+'")':"none");}catch(e){document.documentElement.style.setProperty("--org-bg-image","none");}}
 $("kioskOrg").addEventListener("change",loadOrganizationBranding);
