@@ -53,10 +53,25 @@ function stopFaceGuideLoop(){
   faceGuideFrame=null;
 }
 
+function showKioskSuccess(firstName){
+  const frame=$("kioskVideo")?.closest(".camera-frame");
+  if(!frame)return;
+  let notice=$("kioskSuccessNotice");
+  if(!notice){notice=document.createElement("div");notice.id="kioskSuccessNotice";notice.className="kiosk-success-notice";notice.setAttribute("role","status");notice.setAttribute("aria-live","polite");frame.appendChild(notice);}
+  notice.textContent="";
+  const heading=document.createElement("strong");heading.textContent="Thank you!";
+  const name=document.createElement("span");name.textContent=firstName;
+  notice.append(heading,name);
+  notice.classList.remove("show");
+  void notice.offsetWidth;
+  notice.classList.add("show");
+  if(notice.hideTimer)clearTimeout(notice.hideTimer);
+  notice.hideTimer=setTimeout(()=>notice.classList.remove("show"),1000);
+}
 function stopAutoKiosk(message="Automatic scanning stopped."){kioskAutoEnabled=false;if(kioskTimer){clearInterval(kioskTimer);kioskTimer=null}$("kioskScan").textContent="Start scanning";$("kioskMsg").textContent=message}
 $("cameraFlip").onclick=async()=>{try{if(kioskStream)kioskStream.getTracks().forEach(t=>t.stop());kioskFacing=kioskFacing==="environment"?"user":"environment";kioskStream=await startCam("kioskVideo",kioskFacing);$("cameraFlip").textContent=kioskFacing==="environment"?"Use front camera":"Use rear camera";$("kioskMsg").textContent="Camera switched. Position one person in the camera area."}catch(e){$("kioskMsg").textContent=cameraError(e)}};
 $("kioskCamera").onclick=async()=>{try{if(kioskStream)kioskStream.getTracks().forEach(t=>t.stop());kioskStream=await startCam("kioskVideo",kioskFacing);$("kioskMsg").textContent="Camera ready. Press Start when the kiosk is ready."}catch(e){$("kioskMsg").textContent=cameraError(e)}};
-async function kioskScanOnce(){if(kioskBusy||!kioskAutoEnabled)return;kioskBusy=true;try{const code=$("kioskOrg").value.trim();if(!code)throw Error("Enter the organization code.");const f=new FormData();f.append("org_code",code);f.append("face",await snap($("kioskVideo")),"kiosk.jpg");const r=await fetch("/api/kiosk/identify",{method:"POST",body:f});const d=await r.json();if(!r.ok)throw Error(d.error||"Kiosk scan failed.");if(d.status==="success"){const time=new Date(d.marked_at).toLocaleTimeString("en-IN",{timeZone:"Asia/Kolkata"});$("kioskMsg").textContent="✓ "+d.event_label+": "+d.member+" · "+time+" IST";stopAutoKiosk("✓ "+d.event_label+" recorded for "+d.member+". Ready for the next person.");return}else if(d.status==="already_completed"||d.status==="already_marked"){stopAutoKiosk(d.message+(d.member?" · "+d.member:""));return}else{$("kioskMsg").textContent=d.message||"No match. Keep one face centered and try again."}}catch(e){$("kioskMsg").textContent=e.message;if(e.message.includes("Enter the organization code"))stopAutoKiosk(e.message)}finally{kioskBusy=false}}
+async function kioskScanOnce(){if(kioskBusy||!kioskAutoEnabled)return;kioskBusy=true;try{const code=$("kioskOrg").value.trim();if(!code)throw Error("Enter the organization code.");const f=new FormData();f.append("org_code",code);f.append("face",await snap($("kioskVideo")),"kiosk.jpg");const r=await fetch("/api/kiosk/identify",{method:"POST",body:f});const d=await r.json();if(!r.ok)throw Error(d.error||"Kiosk scan failed.");if(d.status==="success"){const time=new Date(d.marked_at).toLocaleTimeString("en-IN",{timeZone:"Asia/Kolkata"});const fullName=String(d.member||"").trim();const firstName=fullName.split(/\s+/)[0]||"there";$("kioskMsg").textContent="✓ "+d.event_label+": "+fullName+" · "+time+" IST";showKioskSuccess(firstName);stopAutoKiosk("✓ "+d.event_label+" recorded for "+fullName+". Ready for the next person.");return}else if(d.status==="already_completed"||d.status==="already_marked"){stopAutoKiosk(d.message+(d.member?" · "+d.member:""));return}else{$("kioskMsg").textContent=d.message||"No match. Keep one face centered and try again."}}catch(e){$("kioskMsg").textContent=e.message;if(e.message.includes("Enter the organization code"))stopAutoKiosk(e.message)}finally{kioskBusy=false}}
 $("kioskScan").onclick=async()=>{if(kioskAutoEnabled){stopAutoKiosk();return}if(!kioskStream){$("kioskMsg").textContent="Enable the camera first.";return}if(!$("kioskOrg").value.trim()){$("kioskMsg").textContent="Enter the organization code first.";return}kioskAutoEnabled=true;$("kioskScan").textContent="Stop scanning";$("kioskMsg").textContent="Scanning is active. Only one person should stand in the camera area.";await kioskScanOnce();if(kioskAutoEnabled)kioskTimer=setInterval(kioskScanOnce,3000)};
 async function loadOrganizationBranding(){const code=$("kioskOrg").value.trim();if(!code){document.documentElement.style.setProperty("--org-bg-image","none");return;}try{const r=await fetch("/api/org/branding?code="+encodeURIComponent(code));const d=await r.json();if(!r.ok)throw Error(d.error);document.documentElement.style.setProperty("--org-bg-image",d.logo_url?'url("'+d.logo_url.replace(/["\\\\]/g,"")+'")':"none");}catch(e){document.documentElement.style.setProperty("--org-bg-image","none");}}
 $("kioskOrg").addEventListener("change",loadOrganizationBranding);
