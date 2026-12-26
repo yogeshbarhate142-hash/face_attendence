@@ -114,3 +114,14 @@ if(manualFallbackButton)manualFallbackButton.onclick=async()=>{
   $("kioskMsg").textContent="Manual fallback: checking this frame on the server.";
   await kioskScanOnce();
 };
+
+// An administrator can bookmark/share a kiosk URL with its organization
+// code preconfigured. Workers then only need to stand in front of the camera.
+const presetOrgCode=new URLSearchParams(window.location.search).get("org");
+if(presetOrgCode&&presetOrgCode.trim()){
+  $("kioskOrg").value=presetOrgCode.trim().toUpperCase();
+  $("kioskOrg").readOnly=true;
+  $("kioskOrg").setAttribute("aria-readonly","true");
+  $("kioskOrg").setAttribute("title","Organization code configured by the administrator.");
+  loadOrganizationBranding();
+}
