@@ -40,6 +40,12 @@ class ApiSmokeTests(unittest.TestCase):
         with attendance_app.connect() as conn:
             columns = [row["name"] for row in conn.execute("PRAGMA table_info(people)")]
         self.assertIn("face_embedding", columns)
+        self.assertIn("face_embedding_model", columns)
+
+    def test_model_specific_cosine_thresholds(self):
+        self.assertEqual(attendance_app.face_cosine_threshold("Facenet512"), 0.30)
+        self.assertEqual(attendance_app.face_cosine_threshold("VGG-Face"), 0.40)
+        self.assertEqual(attendance_app.face_cosine_threshold("ArcFace"), 0.68)
 
     def test_health_endpoint(self):
         response = self.client.get("/health")
