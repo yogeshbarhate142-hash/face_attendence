@@ -21,9 +21,9 @@ function renderCalendar(days,employees){
  const byDate={};days.forEach(day=>(byDate[day.date]??=[]).push(day));
  const selected=$("workEmployee").value;
  const activeDays=days.filter(x=>x.status==="complete");
- const workedDates=new Set(days.filter(x=>x.check_in).map(x=>x.date));
+ const workedDayCount=days.filter(x=>x.check_in).length;
  const totalSeconds=activeDays.reduce((n,x)=>n+(x.worked_seconds||0),0);
- $("metricDays").textContent=workedDates.size;
+ $("metricDays").textContent=workedDayCount;
  $("metricHours").textContent=fmtHours(totalSeconds);
  $("metricIncomplete").textContent=days.filter(x=>x.status!=="complete").length;
  const root=$("attendanceCalendar");root.replaceChildren();
