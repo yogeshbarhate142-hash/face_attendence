@@ -102,6 +102,9 @@ class ApiSmokeTests(unittest.TestCase):
         }, content_type="multipart/form-data")
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.get_json()["liveness_passed"])
+        with attendance_app.connect() as conn:
+            enrolled_path = conn.execute("SELECT face_path FROM people WHERE member_code='LIVE-1'").fetchone()["face_path"]
+        self.assertTrue(os.path.exists(enrolled_path), "Enrolled face image must remain available for later matching")
 
         attendance_app.DeepFace.extract_faces.return_value = [
             {"is_real": False, "antispoof_score": 0.05}
