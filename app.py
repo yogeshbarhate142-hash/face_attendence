@@ -479,6 +479,108 @@ def report():
         count = c.execute("SELECT COUNT(*) FROM people WHERE org_id=?", (session["org_id"],)).fetchone()[0]
     return jsonify(member_count=count, records=[dict(r) for r in rows])
 
+
+@app.get("/api/admin/work-hours")
+@admin_required
+def work_hours_report():
+    """Organization-scoped daily attendance and paired work-duration report."""
+    start_date = (request.args.get("start_date") or "").strip()
+    end_date = (request.args.get("end_date") or "").strip()
+    person_id = (request.args.get("person_id") or "").strip()
+    for value in (start_date, end_date):
+        if value:
+            try:
+                datetime.strptime(value, "%Y-%m-%d")
+            except ValueError:
+                return jsonify(error="Dates must use YYYY-MM-DD format."), 400
+    if start_date and end_date and start_date > end_date:
+        return jsonify(error="Start date must be on or before end date."), 400
+
+    params = [session["org_id"]]
+    where = ["p.org_id=?"]
+    if person_id:
+        where.append("p.id=?")
+        params.append(person_id)
+    if start_date:
+        where.append("date(a.marked_at) >= date(?)")
+        params.append(start_date)
+    if end_date:
+        where.append("date(a.marked_at) <= date(?)")
+        params.append(end_date)
+
+    with connect() as c:
+        people = c.execute(
+            "SELECT id, full_name, member_code FROM people WHERE org_id=? ORDER BY full_name",
+            (session["org_id"],)
+        ).fetchall()
+        rows = c.execute("""
+            SELECT p.id AS person_id, p.full_name, p.member_code,
+                   a.event_type, a.marked_at
+            FROM attendance a
+            JOIN people p ON p.id=a.person_id
+            WHERE """ + " AND ".join(where) + """
+            ORDER BY p.full_name, a.marked_at
+        """, params).fetchall()
+
+    # Attendance timestamps from the kiosk are stored with Asia/Kolkata offsets.
+    # Older records may be UTC; normalize all rows to the organization's IST day.
+    grouped = {}
+    for row in rows:
+        try:
+            stamp = datetime.fromisoformat(row["marked_at"])
+            if stamp.tzinfo is None:
+                stamp = stamp.replace(tzinfo=timezone.utc)
+            local = stamp.astimezone(IST)
+        except (TypeError, ValueError):
+            continue
+        key = (row["person_id"], local.date().isoformat())
+        grouped.setdefault(key, []).append({
+            "event_type": row["event_type"],
+            "time": local.strftime("%H:%M:%S"),
+            "timestamp": local
+        })
+
+    daily = []
+    totals = {p["id"]: {"days_worked": 0, "completed_days": 0, "total_seconds": 0,
+                        "incomplete_days": 0} for p in people}
+    for (pid, day), events in sorted(grouped.items(), key=lambda item: (item[0][1], item[0][0]), reverse=True):
+        events.sort(key=lambda event: event["timestamp"])
+        checkins = [e for e in events if e["event_type"] == "CHECK_IN"]
+        checkouts = [e for e in events if e["event_type"] == "CHECK_OUT"]
+        first_in = checkins[0] if checkins else None
+        last_out = checkouts[-1] if checkouts else None
+        seconds = 0
+        if first_in and last_out and last_out["timestamp"] > first_in["timestamp"]:
+            seconds = int((last_out["timestamp"] - first_in["timestamp"]).total_seconds())
+        state = "complete" if first_in and last_out else ("incomplete" if first_in or last_out else "no_check_in")
+        t = totals[pid]
+        if first_in:
+            t["days_worked"] += 1
+        if state == "complete":
+            t["completed_days"] += 1
+            t["total_seconds"] += seconds
+        else:
+            t["incomplete_days"] += 1
+        person = next(p for p in people if p["id"] == pid)
+        daily.append({
+            "person_id": pid, "full_name": person["full_name"], "member_code": person["member_code"],
+            "date": day, "check_in": first_in["time"] if first_in else None,
+            "check_out": last_out["time"] if last_out else None,
+            "worked_seconds": seconds, "status": state
+        })
+
+    summary = []
+    for person in people:
+        t = totals[person["id"]]
+        if person_id and person["id"] != person_id:
+            continue
+        summary.append({
+            "person_id": person["id"], "full_name": person["full_name"],
+            "member_code": person["member_code"], **t,
+            "total_hours": round(t["total_seconds"] / 3600, 2)
+        })
+    return jsonify(timezone="Asia/Kolkata", employees=summary, days=daily)
+
 @app.after_request
 def add_security_headers(response):
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
