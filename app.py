@@ -8,12 +8,15 @@ from functools import wraps
 from flask import Flask, request, jsonify, render_template, session, redirect, url_for
 from werkzeug.security import generate_password_hash, check_password_hash
 from werkzeug.utils import secure_filename
+from PIL import Image, UnidentifiedImageError
 from deepface import DeepFace
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.path.join(BASE, "attendance.db")
 FACE_DIR = os.path.join(BASE, "private_faces")
+LOGO_DIR = os.path.join(BASE, "static", "org_logos")
 os.makedirs(FACE_DIR, exist_ok=True)
+os.makedirs(LOGO_DIR, exist_ok=True)
 
 app = Flask(__name__)
 configured_secret = os.environ.get("FLASK_SECRET_KEY")
@@ -47,7 +50,7 @@ def init_db():
         c.executescript("""
         CREATE TABLE IF NOT EXISTS organizations(
           id TEXT PRIMARY KEY, name TEXT NOT NULL, code TEXT UNIQUE NOT NULL,
-          created_at TEXT NOT NULL
+          created_at TEXT NOT NULL, logo_filename TEXT
         );
         CREATE TABLE IF NOT EXISTS admins(
           id TEXT PRIMARY KEY, org_id TEXT NOT NULL UNIQUE,
@@ -71,6 +74,9 @@ def init_db():
         );
         """)
         # Backward-compatible migrations for existing installations.
+        org_cols = [row["name"] for row in c.execute("PRAGMA table_info(organizations)").fetchall()]
+        if "logo_filename" not in org_cols:
+            c.execute("ALTER TABLE organizations ADD COLUMN logo_filename TEXT")
         people_cols = [row["name"] for row in c.execute("PRAGMA table_info(people)").fetchall()]
         if "face_embedding" not in people_cols:
             c.execute("ALTER TABLE people ADD COLUMN face_embedding TEXT")
@@ -233,7 +239,55 @@ def admin_logout():
 def admin_me():
     with connect() as c:
         org = c.execute("SELECT name, code FROM organizations WHERE id=?", (session["org_id"],)).fetchone()
-    return jsonify(organization=dict(org))
+    return jsonify(organization={**dict(org), "logo_url": url_for("static", filename="org_logos/" + org["logo_filename"]) if org["logo_filename"] else None})
+
+@app.get("/api/org/branding")
+def organization_branding():
+    code = (request.args.get("code") or "").strip().upper()
+    if not code or len(code) > 32:
+        return jsonify(error="Enter a valid organization code."), 400
+    with connect() as c:
+        org = c.execute("SELECT name, logo_filename FROM organizations WHERE code=?", (code,)).fetchone()
+    if not org:
+        return jsonify(error="Organization not found."), 404
+    return jsonify(name=org["name"], logo_url=url_for("static", filename="org_logos/" + org["logo_filename"]) if org["logo_filename"] else None)
+
+@app.post("/api/admin/branding/logo")
+@admin_required
+def upload_organization_logo():
+    upload = request.files.get("logo")
+    if not upload or not upload.filename:
+        return jsonify(error="Choose a logo image first."), 400
+    try:
+        image = Image.open(upload.stream)
+        image.load()
+        if image.format not in ("PNG", "JPEG", "WEBP"):
+            return jsonify(error="Use a PNG, JPG, or WEBP image."), 400
+        if image.width < 32 or image.height < 32 or image.width > 3000 or image.height > 3000:
+            return jsonify(error="Logo dimensions must be between 32 and 3000 pixels."), 400
+        image.thumbnail((1200, 1200))
+        if image.mode not in ("RGB", "RGBA"):
+            image = image.convert("RGBA")
+        filename = session["org_id"] + ".png"
+        destination = os.path.join(LOGO_DIR, filename)
+        image.save(destination, format="PNG", optimize=True)
+        with connect() as c:
+            c.execute("UPDATE organizations SET logo_filename=? WHERE id=?", (filename, session["org_id"]))
+        return jsonify(message="Organization background logo updated.", logo_url=url_for("static", filename="org_logos/" + filename))
+    except (UnidentifiedImageError, OSError, ValueError):
+        return jsonify(error="That file is not a valid supported image."), 400
+
+@app.delete("/api/admin/branding/logo")
+@admin_required
+def delete_organization_logo():
+    with connect() as c:
+        row = c.execute("SELECT logo_filename FROM organizations WHERE id=?", (session["org_id"],)).fetchone()
+        c.execute("UPDATE organizations SET logo_filename=NULL WHERE id=?", (session["org_id"],))
+    if row and row["logo_filename"]:
+        path = os.path.join(LOGO_DIR, row["logo_filename"])
+        if os.path.isfile(path):
+            os.remove(path)
+    return jsonify(message="Organization logo removed.")
 
 @app.post("/api/admin/members")
 @admin_required
