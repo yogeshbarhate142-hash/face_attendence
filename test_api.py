@@ -5,7 +5,7 @@ import tempfile
 import io
 import types
 import unittest
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 from PIL import Image
 from werkzeug.datastructures import FileStorage
 
@@ -271,6 +271,32 @@ class ApiSmokeTests(unittest.TestCase):
         self.assertEqual(data["days"][1]["check_in"], "09:00:00")
         self.assertEqual(data["days"][1]["check_out"], "17:30:00")
         self.assertEqual(data["days"][1]["worked_seconds"], 30600)
+
+    def test_super_admin_dashboard_is_private_and_reports_platform_totals(self):
+        self.assertEqual(self.client.get("/api/superadmin/stats").status_code, 401)
+        with patch.dict(os.environ, {"SUPER_ADMIN_EMAIL": "owner@example.com", "SUPER_ADMIN_PASSWORD": "a-very-long-test-password-123"}):
+            bad = self.client.post("/api/superadmin/login", json={
+                "email": "owner@example.com", "password": "wrong-password"
+            })
+            self.assertEqual(bad.status_code, 401)
+            login = self.client.post("/api/superadmin/login", json={
+                "email": "owner@example.com", "password": "a-very-long-test-password-123"
+            })
+            self.assertEqual(login.status_code, 200)
+            stats = self.client.get("/api/superadmin/stats")
+            self.assertEqual(stats.status_code, 200)
+            self.assertEqual(stats.get_json()["totals"]["organizations"], 0)
+            self.assertEqual(stats.get_json()["totals"]["members"], 0)
+            self.assertEqual(self.client.post("/api/superadmin/logout").status_code, 200)
+            self.assertEqual(self.client.get("/api/superadmin/stats").status_code, 401)
+
+    def test_super_admin_requires_render_credentials(self):
+        with patch.dict(os.environ, {}, clear=True):
+            response = self.client.post("/api/superadmin/login", json={
+                "email": "owner@example.com", "password": "a-very-long-test-password-123"
+            })
+        self.assertEqual(response.status_code, 503)
+
 
     def test_admin_endpoints_require_login(self):
         self.assertEqual(self.client.get("/api/admin/me").status_code, 401)

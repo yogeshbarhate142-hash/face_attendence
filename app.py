@@ -94,6 +94,15 @@ def admin_required(fn):
         return fn(*args, **kwargs)
     return wrapper
 
+def super_admin_required(fn):
+    @wraps(fn)
+    def wrapper(*args, **kwargs):
+        if not session.get("super_admin"):
+            return jsonify(error="Super administrator sign-in required."), 401
+        return fn(*args, **kwargs)
+    return wrapper
+
+
 def save_image(upload):
     """Validate and normalize face captures before sending them to DeepFace.
 
@@ -654,6 +663,87 @@ def work_hours_report():
             "total_hours": round(t["total_seconds"] / 3600, 2)
         })
     return jsonify(timezone="Asia/Kolkata", employees=summary, days=daily)
+
+@app.get("/superadmin")
+def super_admin_page():
+    return render_template("superadmin.html")
+
+
+SUPER_ADMIN_LOGIN_ATTEMPTS = defaultdict(list)
+
+
+@app.post("/api/superadmin/login")
+def super_admin_login():
+    ip = request.remote_addr or "unknown"
+    now_monotonic = time.monotonic()
+    attempts = SUPER_ADMIN_LOGIN_ATTEMPTS[ip]
+    attempts[:] = [stamp for stamp in attempts if now_monotonic - stamp < 300]
+    if len(attempts) >= 5:
+        return jsonify(error="Too many sign-in attempts. Wait five minutes and try again."), 429
+    attempts.append(now_monotonic)
+
+    configured_email = (os.environ.get("SUPER_ADMIN_EMAIL") or "").strip().lower()
+    configured_password = os.environ.get("SUPER_ADMIN_PASSWORD") or ""
+    if not configured_email or len(configured_password) < 16:
+        return jsonify(error="Super Admin is not configured yet. Set SUPER_ADMIN_EMAIL and a strong SUPER_ADMIN_PASSWORD in Render."), 503
+    data = request.get_json(silent=True) or {}
+    email = (data.get("email") or "").strip().lower()
+    password = data.get("password") or ""
+    if not hmac.compare_digest(email, configured_email) or not hmac.compare_digest(password, configured_password):
+        return jsonify(error="Incorrect email or password."), 401
+    session.clear()
+    session["super_admin"] = True
+    return jsonify(message="Super Admin signed in.")
+
+
+@app.post("/api/superadmin/logout")
+@super_admin_required
+def super_admin_logout():
+    session.clear()
+    return jsonify(message="Signed out.")
+
+
+@app.get("/api/superadmin/stats")
+@super_admin_required
+def super_admin_stats():
+    now = datetime.now(IST)
+    with connect() as c:
+        totals = c.execute("""
+            SELECT
+              (SELECT COUNT(*) FROM organizations) AS organizations,
+              (SELECT COUNT(*) FROM people) AS members,
+              (SELECT COUNT(*) FROM attendance) AS attendance_records,
+              (SELECT COUNT(*) FROM organizations WHERE substr(created_at,1,7)=?) AS new_this_month
+        """, (now.strftime("%Y-%m"),)).fetchone()
+        orgs = c.execute("""
+            SELECT o.id, o.name, o.created_at,
+                   COUNT(DISTINCT p.id) AS member_count,
+                   COUNT(DISTINCT a.id) AS attendance_count,
+                   MAX(a.marked_at) AS last_activity
+            FROM organizations o
+            LEFT JOIN people p ON p.org_id=o.id
+            LEFT JOIN attendance a ON a.org_id=o.id
+            GROUP BY o.id, o.name, o.created_at
+            ORDER BY o.created_at DESC
+            LIMIT 100
+        """).fetchall()
+        first_month = (now.replace(day=1) - __import__("datetime").timedelta(days=150)).strftime("%Y-%m")
+        growth = c.execute("""
+            SELECT substr(created_at,1,7) AS month, COUNT(*) AS count
+            FROM organizations
+            WHERE substr(created_at,1,7) >= ?
+            GROUP BY substr(created_at,1,7)
+            ORDER BY month
+        """, (first_month,)).fetchall()
+    return jsonify(
+        totals=dict(totals),
+        organizations=[dict(row) for row in orgs],
+        growth=[dict(row) for row in growth],
+        timezone="Asia/Kolkata",
+        generated_at=now.isoformat(),
+        organizations_limit=100
+    )
+
 
 @app.after_request
 def add_security_headers(response):
