@@ -1,8 +1,58 @@
 const $=id=>document.getElementById(id);
 function cameraError(e){if(e.name==="NotAllowedError")return "Camera permission denied. Allow camera access in your browser settings, then reload this page.";if(e.name==="NotFoundError")return "No camera found on this device.";if(e.name==="NotReadableError")return "Camera is busy in another app. Close other camera apps and try again.";if(e.name==="OverconstrainedError")return "This camera is unavailable. Try switching cameras.";return e.message||"Could not start camera. Check HTTPS and camera permission.";}
-async function startCam(videoId,facing="user"){const v=$(videoId);const s=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:facing},width:{ideal:640},height:{ideal:480},frameRate:{ideal:15,max:20}},audio:false});v.srcObject=s;await v.play();return v}
+async function startCam(videoId,facing="user"){const v=$(videoId);const s=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:facing},width:{ideal:640},height:{ideal:480},frameRate:{ideal:15,max:20}},audio:false});v.srcObject=s;await v.play();if(videoId==="kioskVideo")startFaceGuide(v);return v}
 function snap(v){if(!v||!v.videoWidth)throw Error("Enable camera and wait until video appears.");const scale=Math.min(1,640/Math.max(v.videoWidth,v.videoHeight));const c=document.createElement("canvas");c.width=Math.max(1,Math.round(v.videoWidth*scale));c.height=Math.max(1,Math.round(v.videoHeight*scale));c.getContext("2d").drawImage(v,0,0,c.width,c.height);return new Promise(resolve=>c.toBlob(resolve,"image/jpeg",.78))}
-let kioskStream=null,kioskBusy=false,kioskFacing="user",kioskTimer=null,kioskAutoEnabled=false;
+let kioskStream=null,kioskBusy=false,kioskFacing="user",kioskTimer=null,kioskAutoEnabled=false,faceDetector=null,faceGuideFrame=null,faceGuideLastRun=0,faceGuideReady=false;
+async function startFaceGuide(video){
+  stopFaceGuideLoop();
+  const oval=$("scanOval"),guide=$("scanGuideText"),frame=oval?.closest(".camera-frame");
+  if(!oval||!guide||!frame)return;
+  frame.classList.remove("face-good","face-bad");
+  guide.textContent="LOADING FACE POSITION GUIDE";
+  try{
+    if(!faceDetector){
+      const vision=await import("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/+esm");
+      const fileset=await vision.FilesetResolver.forVisionTasks("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm");
+      faceDetector=await vision.FaceDetector.createFromOptions(fileset,{baseOptions:{modelAssetPath:"https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite"},runningMode:"VIDEO",minDetectionConfidence:.55});
+    }
+    faceGuideReady=true;
+    guide.textContent="ONE PERSON · CENTER YOUR FACE";
+    const tick=now=>{
+      if(!video.srcObject||video.paused||video.readyState<2)return;
+      if(now-faceGuideLastRun>=125){
+        faceGuideLastRun=now;
+        try{
+          const result=faceDetector.detectForVideo(video,now);
+          const faces=result.detections||[];
+          let good=false;
+          if(faces.length===1){
+            const b=faces[0].boundingBox,w=video.videoWidth,h=video.videoHeight;
+            const cx=(b.originX+b.width/2)/w,cy=(b.originY+b.height/2)/h;
+            const fw=b.width/w,fh=b.height/h;
+            good=cx>=.36&&cx<=.64&&cy>=.30&&cy<=.70&&fw>=.16&&fw<=.48&&fh>=.25&&fh<=.76;
+          }
+          frame.classList.toggle("face-good",good);
+          frame.classList.toggle("face-bad",!good);
+          guide.textContent=faces.length>1?"ONLY ONE FACE IN FRAME":faces.length===0?"NO FACE DETECTED · MOVE INTO FRAME":good?"GOOD POSITION · HOLD STILL":"ADJUST FACE · CENTER AND MOVE CLOSER";
+        }catch(e){
+          frame.classList.remove("face-good");frame.classList.add("face-bad");
+          guide.textContent="FACE POSITION CHECK UNAVAILABLE";
+        }
+      }
+      faceGuideFrame=requestAnimationFrame(tick);
+    };
+    faceGuideFrame=requestAnimationFrame(tick);
+  }catch(e){
+    faceGuideReady=false;frame.classList.remove("face-good");frame.classList.add("face-bad");
+    guide.textContent="FACE GUIDE UNAVAILABLE · USE FRAME MANUALLY";
+    console.warn("Face positioning guide could not load:",e);
+  }
+}
+function stopFaceGuideLoop(){
+  if(faceGuideFrame)cancelAnimationFrame(faceGuideFrame);
+  faceGuideFrame=null;
+}
+
 function stopAutoKiosk(message="Automatic scanning stopped."){kioskAutoEnabled=false;if(kioskTimer){clearInterval(kioskTimer);kioskTimer=null}$("kioskScan").textContent="Start scanning";$("kioskMsg").textContent=message}
 $("cameraFlip").onclick=async()=>{try{if(kioskStream)kioskStream.getTracks().forEach(t=>t.stop());kioskFacing=kioskFacing==="environment"?"user":"environment";kioskStream=await startCam("kioskVideo",kioskFacing);$("cameraFlip").textContent=kioskFacing==="environment"?"Use front camera":"Use rear camera";$("kioskMsg").textContent="Camera switched. Position one person in the camera area."}catch(e){$("kioskMsg").textContent=cameraError(e)}};
 $("kioskCamera").onclick=async()=>{try{if(kioskStream)kioskStream.getTracks().forEach(t=>t.stop());kioskStream=await startCam("kioskVideo",kioskFacing);$("kioskMsg").textContent="Camera ready. Press Start when the kiosk is ready."}catch(e){$("kioskMsg").textContent=cameraError(e)}};
