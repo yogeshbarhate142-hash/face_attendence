@@ -501,12 +501,6 @@ def work_hours_report():
     if person_id:
         where.append("p.id=?")
         params.append(person_id)
-    if start_date:
-        where.append("date(a.marked_at) >= date(?)")
-        params.append(start_date)
-    if end_date:
-        where.append("date(a.marked_at) <= date(?)")
-        params.append(end_date)
 
     with connect() as c:
         people = c.execute(
@@ -533,7 +527,12 @@ def work_hours_report():
             local = stamp.astimezone(IST)
         except (TypeError, ValueError):
             continue
-        key = (row["person_id"], local.date().isoformat())
+        local_day = local.date().isoformat()
+        if start_date and local_day < start_date:
+            continue
+        if end_date and local_day > end_date:
+            continue
+        key = (row["person_id"], local_day)
         grouped.setdefault(key, []).append({
             "event_type": row["event_type"],
             "time": local.strftime("%H:%M:%S"),
