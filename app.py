@@ -64,7 +64,7 @@ def init_db():
           id TEXT PRIMARY KEY, org_id TEXT NOT NULL, full_name TEXT NOT NULL,
           member_code TEXT NOT NULL, face_path TEXT NOT NULL, created_at TEXT NOT NULL,
           face_embedding TEXT,
-          face_embedding_model TEXT, fee_paise INTEGER NOT NULL DEFAULT 0,
+          face_embedding_model TEXT, fee_paise INTEGER NOT NULL DEFAULT 0, latest_photo_path TEXT,
           UNIQUE(org_id, member_code),
           FOREIGN KEY(org_id) REFERENCES organizations(id) ON DELETE CASCADE
         );
@@ -94,6 +94,8 @@ def init_db():
             c.execute("ALTER TABLE people ADD COLUMN face_embedding_model TEXT")
         if "fee_paise" not in people_cols:
             c.execute("ALTER TABLE people ADD COLUMN fee_paise INTEGER NOT NULL DEFAULT 0")
+        if "latest_photo_path" not in people_cols:
+            c.execute("ALTER TABLE people ADD COLUMN latest_photo_path TEXT")
         cols = [row["name"] for row in c.execute("PRAGMA table_info(attendance)").fetchall()]
         if "event_type" not in cols:
             c.execute("ALTER TABLE attendance ADD COLUMN event_type TEXT NOT NULL DEFAULT 'CHECK_IN'")
@@ -486,6 +488,7 @@ def kiosk_identify():
     org_code = (request.form.get("org_code") or "").strip().upper()
     live_path = None
     attendance_photo_path = None
+    previous_attendance_photo_path = None
     keep_attendance_photo = False
     scan_started = time.perf_counter()
     try:
@@ -586,16 +589,20 @@ def kiosk_identify():
                                message="Today's check-in and check-out are already recorded.",
                                member=best["full_name"]), 200
 
-            # Save a private evidence image only after identity and liveness checks pass.
+            # Keep exactly one private attendance capture per worker: replace the previous image.
+            previous = c.execute("SELECT latest_photo_path FROM people WHERE id=? AND org_id=?",
+                                 (best["id"], org["id"])).fetchone()
+            previous_attendance_photo_path = previous["latest_photo_path"] if previous else None
             attendance_photo_path = os.path.join(ATTENDANCE_PHOTO_DIR, uuid.uuid4().hex + ".jpg")
             shutil.copyfile(live_path, attendance_photo_path)
-            cursor = c.execute("""
-                INSERT INTO attendance(person_id,org_id,event_type,marked_at,photo_path)
-                VALUES(?,?,?,?,?)
-            """, (best["id"], org["id"], event_type, now_iso, attendance_photo_path))
-            attendance_event_id = cursor.lastrowid
-            keep_attendance_photo = True
+            c.execute("""
+                INSERT INTO attendance(person_id,org_id,event_type,marked_at)
+                VALUES(?,?,?,?)
+            """, (best["id"], org["id"], event_type, now_iso))
+            c.execute("UPDATE people SET latest_photo_path=? WHERE id=? AND org_id=?",
+                      (attendance_photo_path, best["id"], org["id"]))
 
+        keep_attendance_photo = True
         app.logger.info(
             "Kiosk verification timing: total_ms=%.0f live_embedding_ms=%.0f candidates=%d legacy_refreshed=%d",
             (time.perf_counter() - scan_started) * 1000, embedding_ms, len(people), legacy_refreshed
@@ -604,8 +611,6 @@ def kiosk_identify():
         return jsonify(status="success", liveness_passed=True, event_type=event_type, event_label=label,
                        message=f"{label} recorded successfully.",
                        member=best["full_name"], marked_at=now_iso,
-                       attendance_id=attendance_event_id,
-                       photo_url=url_for("admin_attendance_photo", event_id=attendance_event_id),
                        timezone="Asia/Kolkata")
     except Exception:
         return jsonify(error="Kiosk scan failed. Check camera and lighting, then try again."), 400
@@ -614,33 +619,25 @@ def kiosk_identify():
             os.remove(live_path)
         if attendance_photo_path and not keep_attendance_photo and os.path.exists(attendance_photo_path):
             os.remove(attendance_photo_path)
-
-@app.get("/api/admin/attendance/<int:event_id>/photo")
-@admin_required
-def admin_attendance_photo(event_id):
-    with connect() as c:
-        row = c.execute("SELECT photo_path FROM attendance WHERE id=? AND org_id=?",
-                        (event_id, session["org_id"])).fetchone()
-    if not row or not row["photo_path"]:
-        return jsonify(error="Attendance photo not found."), 404
-    root = os.path.abspath(ATTENDANCE_PHOTO_DIR)
-    candidate = os.path.abspath(row["photo_path"])
-    if os.path.commonpath([root, candidate]) != root or not os.path.isfile(candidate):
-        return jsonify(error="Attendance photo is unavailable."), 404
-    response = send_file(candidate, mimetype="image/jpeg", max_age=0)
-    response.headers["Cache-Control"] = "private, no-store"
-    return response
+        if keep_attendance_photo and previous_attendance_photo_path:
+            old_path = os.path.abspath(previous_attendance_photo_path)
+            photo_root = os.path.abspath(ATTENDANCE_PHOTO_DIR)
+            if os.path.commonpath([photo_root, old_path]) == photo_root and os.path.isfile(old_path):
+                try:
+                    os.remove(old_path)
+                except OSError:
+                    app.logger.exception("Could not remove the previous worker attendance photo")
 
 @app.get("/api/admin/members/<person_id>/photo")
 @admin_required
 def admin_member_photo(person_id):
     with connect() as c:
-        row = c.execute("SELECT face_path FROM people WHERE id=? AND org_id=?",
+        row = c.execute("SELECT face_path,latest_photo_path FROM people WHERE id=? AND org_id=?",
                         (person_id, session["org_id"])).fetchone()
     if not row or not row["face_path"]:
         return jsonify(error="Member photo not found."), 404
-    root = os.path.abspath(FACE_DIR)
-    candidate = os.path.abspath(row["face_path"])
+    root = os.path.abspath(ATTENDANCE_PHOTO_DIR if row["latest_photo_path"] else FACE_DIR)
+    candidate = os.path.abspath(row["latest_photo_path"] or row["face_path"])
     if os.path.commonpath([root, candidate]) != root or not os.path.isfile(candidate):
         return jsonify(error="Member photo is unavailable."), 404
     response = send_file(candidate, mimetype="image/jpeg", max_age=0)
@@ -774,7 +771,7 @@ def work_hours_report():
         ).fetchall()
         rows = c.execute("""
             SELECT p.id AS person_id, p.full_name, p.member_code,
-                   a.id AS attendance_id, a.event_type, a.marked_at, a.photo_path
+                   a.event_type, a.marked_at
             FROM attendance a
             JOIN people p ON p.id=a.person_id
             WHERE """ + " AND ".join(where) + """
@@ -799,10 +796,8 @@ def work_hours_report():
             continue
         key = (row["person_id"], local_day)
         grouped.setdefault(key, []).append({
-            "event_id": row["attendance_id"],
             "event_type": row["event_type"],
             "time": local.strftime("%H:%M:%S"),
-            "photo_url": url_for("admin_attendance_photo", event_id=row["attendance_id"]) if row["photo_path"] else None,
             "timestamp": local
         })
 
@@ -832,8 +827,6 @@ def work_hours_report():
             "person_id": pid, "full_name": person["full_name"], "member_code": person["member_code"],
             "date": day, "check_in": first_in["time"] if first_in else None,
             "check_out": last_out["time"] if last_out else None,
-            "check_in_event": {k:first_in[k] for k in ("event_id","photo_url")} if first_in else None,
-            "check_out_event": {k:last_out[k] for k in ("event_id","photo_url")} if last_out else None,
             "worked_seconds": seconds, "status": state
         })
 
@@ -976,20 +969,24 @@ def super_admin_delete_organization(org_id):
             return jsonify(error="Organisation not found."), 404
         if confirm_name != org["name"]:
             return jsonify(error="The organisation name confirmation does not match."), 400
-        face_paths = [r["face_path"] for r in c.execute(
-            "SELECT face_path FROM people WHERE org_id=?", (org_id,)).fetchall()]
+        member_files = [(r["face_path"], r["latest_photo_path"]) for r in c.execute(
+            "SELECT face_path,latest_photo_path FROM people WHERE org_id=?", (org_id,)).fetchall()]
         logo_filename = org["logo_filename"]
         # Foreign-key cascades delete the admin, members and attendance rows.
         c.execute("DELETE FROM organizations WHERE id=?", (org_id,))
 
     # Delete only files inside the application's own managed directories.
-    for stored_path in face_paths:
-        candidate = os.path.abspath(stored_path)
-        if os.path.commonpath([FACE_DIR, candidate]) == FACE_DIR and os.path.isfile(candidate):
-            try:
-                os.remove(candidate)
-            except OSError:
-                app.logger.exception("Could not remove an organisation face image")
+    for face_path, latest_photo_path in member_files:
+        for stored_path, managed_dir in ((face_path, FACE_DIR), (latest_photo_path, ATTENDANCE_PHOTO_DIR)):
+            if not stored_path:
+                continue
+            candidate = os.path.abspath(stored_path)
+            root = os.path.abspath(managed_dir)
+            if os.path.commonpath([root, candidate]) == root and os.path.isfile(candidate):
+                try:
+                    os.remove(candidate)
+                except OSError:
+                    app.logger.exception("Could not remove an organisation member photo")
     if logo_filename:
         candidate = os.path.abspath(os.path.join(LOGO_DIR, os.path.basename(logo_filename)))
         if os.path.commonpath([LOGO_DIR, candidate]) == LOGO_DIR and os.path.isfile(candidate):
