@@ -27,6 +27,20 @@ class ApiSmokeTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def test_face_embedding_cosine_match(self):
+        distance = attendance_app.cosine_distance([1.0, 0.0], [1.0, 0.0])
+        self.assertAlmostEqual(distance, 0.0)
+        matched, distance = attendance_app.match_embedding([1.0, 0.0], [1.0, 0.0])
+        self.assertTrue(matched)
+        self.assertAlmostEqual(distance, 0.0)
+        matched, _ = attendance_app.match_embedding([1.0, 0.0], [0.0, 1.0])
+        self.assertFalse(matched)
+
+    def test_people_table_has_embedding_column(self):
+        with attendance_app.connect() as conn:
+            columns = [row["name"] for row in conn.execute("PRAGMA table_info(people)")]
+        self.assertIn("face_embedding", columns)
+
     def test_health_endpoint(self):
         response = self.client.get("/health")
         self.assertEqual(response.status_code, 200)
