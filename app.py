@@ -601,8 +601,8 @@ def kiosk_identify():
             """, (best["id"], org["id"], event_type, now_iso))
             c.execute("UPDATE people SET latest_photo_path=? WHERE id=? AND org_id=?",
                       (attendance_photo_path, best["id"], org["id"]))
-            keep_attendance_photo = True
 
+        keep_attendance_photo = True
         app.logger.info(
             "Kiosk verification timing: total_ms=%.0f live_embedding_ms=%.0f candidates=%d legacy_refreshed=%d",
             (time.perf_counter() - scan_started) * 1000, embedding_ms, len(people), legacy_refreshed
