@@ -22,8 +22,10 @@ class ApiSmokeTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         attendance_app.DB_PATH = os.path.join(self.tmp.name, "test.db")
         attendance_app.FACE_DIR = os.path.join(self.tmp.name, "faces")
+        attendance_app.ATTENDANCE_PHOTO_DIR = os.path.join(self.tmp.name, "attendance_photos")
         attendance_app.LOGO_DIR = os.path.join(self.tmp.name, "logos")
         os.makedirs(attendance_app.FACE_DIR, exist_ok=True)
+        os.makedirs(attendance_app.ATTENDANCE_PHOTO_DIR, exist_ok=True)
         os.makedirs(attendance_app.LOGO_DIR, exist_ok=True)
         attendance_app.init_db()
         attendance_app.app.config.update(TESTING=True, SECRET_KEY="test-secret")
@@ -159,6 +161,7 @@ class ApiSmokeTests(unittest.TestCase):
             columns = [row["name"] for row in conn.execute("PRAGMA table_info(people)")]
         self.assertIn("face_embedding", columns)
         self.assertIn("face_embedding_model", columns)
+        self.assertIn("latest_photo_path", columns)
 
     def test_model_specific_cosine_thresholds(self):
         self.assertEqual(attendance_app.face_cosine_threshold("Facenet512"), 0.30)
@@ -271,6 +274,64 @@ class ApiSmokeTests(unittest.TestCase):
         self.assertEqual(data["days"][1]["check_in"], "09:00:00")
         self.assertEqual(data["days"][1]["check_out"], "17:30:00")
         self.assertEqual(data["days"][1]["worked_seconds"], 30600)
+
+
+    def test_worker_photo_endpoint_serves_latest_capture_only(self):
+        signup = self.client.post("/api/org/signup", json={
+            "org_name": "Latest Photo Org",
+            "email": "latest@example.com",
+            "password": "StrongPassword123"
+        })
+        self.assertEqual(signup.status_code, 200)
+        with attendance_app.connect() as conn:
+            org_id = conn.execute("SELECT id FROM organizations WHERE code=?",
+                                  (signup.get_json()["organization_code"],)).fetchone()["id"]
+            conn.execute("""INSERT INTO people
+                (id,org_id,full_name,member_code,face_path,created_at,latest_photo_path)
+                VALUES(?,?,?,?,?,?,?)""",
+                ("latest-person", org_id, "Asha", "LATEST-1", "missing-enrollment.jpg",
+                 "2026-12-01T00:00:00+05:30", None))
+        first_path = os.path.join(attendance_app.ATTENDANCE_PHOTO_DIR, "first.jpg")
+        latest_path = os.path.join(attendance_app.ATTENDANCE_PHOTO_DIR, "latest.jpg")
+        Image.new("RGB", (32, 32), (255, 0, 0)).save(first_path, format="JPEG")
+        Image.new("RGB", (32, 32), (0, 255, 0)).save(latest_path, format="JPEG")
+        with attendance_app.connect() as conn:
+            conn.execute("UPDATE people SET latest_photo_path=? WHERE id=?",
+                         (latest_path, "latest-person"))
+        response = self.client.get("/api/admin/members/latest-person/photo")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.mimetype, "image/jpeg")
+        self.assertIn("no-store", response.headers.get("Cache-Control", ""))
+
+    def test_worker_fee_and_payment_tracking(self):
+        signup=self.client.post("/api/org/signup",json={"org_name":"Payments Org","email":"pay@example.com","password":"StrongPassword123"})
+        self.assertEqual(signup.status_code,200)
+        with self.client.session_transaction() as sess: org_id=sess["org_id"]
+        with attendance_app.connect() as conn:
+            conn.execute("INSERT INTO people(id,org_id,full_name,member_code,face_path,created_at) VALUES(?,?,?,?,?,?)",
+                         ("pay-person",org_id,"Asha","PAY-1","unused.jpg","2026-12-01T00:00:00+05:30"))
+        fee=self.client.put("/api/admin/members/pay-person/fee",json={"fee":"1200"})
+        self.assertEqual(fee.status_code,200)
+        paid=self.client.post("/api/admin/members/pay-person/payments",json={"amount":"450","method":"UPI"})
+        self.assertEqual(paid.status_code,200)
+        report=self.client.get("/api/admin/payments").get_json()
+        self.assertEqual(report["members"][0]["fee_paise"],120000)
+        self.assertEqual(report["members"][0]["paid_paise"],45000)
+        self.assertEqual(report["members"][0]["balance_paise"],75000)
+        self.assertEqual(report["members"][0]["status"],"Partially paid")
+        over=self.client.post("/api/admin/members/pay-person/payments",json={"amount":"800","method":"Cash"})
+        self.assertEqual(over.status_code,400)
+
+    def test_payment_routes_are_organization_scoped(self):
+        self.client.post("/api/org/signup",json={"org_name":"First Pay Org","email":"firstpay@example.com","password":"StrongPassword123"})
+        with self.client.session_transaction() as sess: org_id=sess["org_id"]
+        with attendance_app.connect() as conn:
+            conn.execute("INSERT INTO people(id,org_id,full_name,member_code,face_path,created_at) VALUES(?,?,?,?,?,?)",
+                         ("private-pay-person",org_id,"Private","P-1","unused.jpg","2026-12-01T00:00:00+05:30"))
+        self.client.post("/api/admin/logout")
+        self.client.post("/api/org/signup",json={"org_name":"Second Pay Org","email":"secondpay@example.com","password":"StrongPassword123"})
+        response=self.client.put("/api/admin/members/private-pay-person/fee",json={"fee":"100"})
+        self.assertEqual(response.status_code,404)
 
     def test_super_admin_dashboard_is_private_and_reports_platform_totals(self):
         self.assertEqual(self.client.get("/api/superadmin/stats").status_code, 401)

@@ -1,11 +1,12 @@
-import os, sqlite3, uuid, secrets, hmac, json, math
+import os, sqlite3, uuid, secrets, hmac, json, math, shutil
 import time
 from contextlib import contextmanager
 from collections import defaultdict
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
 from zoneinfo import ZoneInfo
 from functools import wraps
-from flask import Flask, request, jsonify, render_template, session, redirect, url_for
+from flask import Flask, request, jsonify, render_template, session, redirect, url_for, send_file
 from werkzeug.security import generate_password_hash, check_password_hash
 from werkzeug.utils import secure_filename
 from PIL import Image, ImageOps, UnidentifiedImageError
@@ -14,8 +15,10 @@ from deepface import DeepFace
 BASE = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.path.join(BASE, "attendance.db")
 FACE_DIR = os.path.join(BASE, "private_faces")
+ATTENDANCE_PHOTO_DIR = os.path.join(BASE, "private_attendance_photos")
 LOGO_DIR = os.path.join(BASE, "static", "org_logos")
 os.makedirs(FACE_DIR, exist_ok=True)
+os.makedirs(ATTENDANCE_PHOTO_DIR, exist_ok=True)
 os.makedirs(LOGO_DIR, exist_ok=True)
 
 app = Flask(__name__)
@@ -61,14 +64,14 @@ def init_db():
           id TEXT PRIMARY KEY, org_id TEXT NOT NULL, full_name TEXT NOT NULL,
           member_code TEXT NOT NULL, face_path TEXT NOT NULL, created_at TEXT NOT NULL,
           face_embedding TEXT,
-          face_embedding_model TEXT,
+          face_embedding_model TEXT, fee_paise INTEGER NOT NULL DEFAULT 0, latest_photo_path TEXT,
           UNIQUE(org_id, member_code),
           FOREIGN KEY(org_id) REFERENCES organizations(id) ON DELETE CASCADE
         );
         CREATE TABLE IF NOT EXISTS attendance(
           id INTEGER PRIMARY KEY AUTOINCREMENT, person_id TEXT NOT NULL,
           org_id TEXT NOT NULL, event_type TEXT NOT NULL DEFAULT 'CHECK_IN',
-          marked_at TEXT NOT NULL,
+          marked_at TEXT NOT NULL, photo_path TEXT,
           FOREIGN KEY(person_id) REFERENCES people(id) ON DELETE CASCADE,
           FOREIGN KEY(org_id) REFERENCES organizations(id) ON DELETE CASCADE
         );
@@ -89,9 +92,23 @@ def init_db():
             c.execute("ALTER TABLE people ADD COLUMN face_embedding TEXT")
         if "face_embedding_model" not in people_cols:
             c.execute("ALTER TABLE people ADD COLUMN face_embedding_model TEXT")
+        if "fee_paise" not in people_cols:
+            c.execute("ALTER TABLE people ADD COLUMN fee_paise INTEGER NOT NULL DEFAULT 0")
+        if "latest_photo_path" not in people_cols:
+            c.execute("ALTER TABLE people ADD COLUMN latest_photo_path TEXT")
         cols = [row["name"] for row in c.execute("PRAGMA table_info(attendance)").fetchall()]
         if "event_type" not in cols:
             c.execute("ALTER TABLE attendance ADD COLUMN event_type TEXT NOT NULL DEFAULT 'CHECK_IN'")
+        if "photo_path" not in cols:
+            c.execute("ALTER TABLE attendance ADD COLUMN photo_path TEXT")
+        c.execute("""CREATE TABLE IF NOT EXISTS payments(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            person_id TEXT NOT NULL, org_id TEXT NOT NULL,
+            amount_paise INTEGER NOT NULL CHECK(amount_paise > 0),
+            paid_at TEXT NOT NULL, method TEXT NOT NULL DEFAULT 'Other', note TEXT,
+            FOREIGN KEY(person_id) REFERENCES people(id) ON DELETE CASCADE,
+            FOREIGN KEY(org_id) REFERENCES organizations(id) ON DELETE CASCADE
+        )""")
 init_db()
 def admin_required(fn):
     @wraps(fn)
@@ -470,6 +487,9 @@ def kiosk_identify():
     """
     org_code = (request.form.get("org_code") or "").strip().upper()
     live_path = None
+    attendance_photo_path = None
+    previous_attendance_photo_path = None
+    keep_attendance_photo = False
     scan_started = time.perf_counter()
     try:
         live_path = save_image(request.files.get("face"))
@@ -569,11 +589,20 @@ def kiosk_identify():
                                message="Today's check-in and check-out are already recorded.",
                                member=best["full_name"]), 200
 
+            # Keep exactly one private attendance capture per worker: replace the previous image.
+            previous = c.execute("SELECT latest_photo_path FROM people WHERE id=? AND org_id=?",
+                                 (best["id"], org["id"])).fetchone()
+            previous_attendance_photo_path = previous["latest_photo_path"] if previous else None
+            attendance_photo_path = os.path.join(ATTENDANCE_PHOTO_DIR, uuid.uuid4().hex + ".jpg")
+            shutil.copyfile(live_path, attendance_photo_path)
             c.execute("""
                 INSERT INTO attendance(person_id,org_id,event_type,marked_at)
                 VALUES(?,?,?,?)
             """, (best["id"], org["id"], event_type, now_iso))
+            c.execute("UPDATE people SET latest_photo_path=? WHERE id=? AND org_id=?",
+                      (attendance_photo_path, best["id"], org["id"]))
 
+        keep_attendance_photo = True
         app.logger.info(
             "Kiosk verification timing: total_ms=%.0f live_embedding_ms=%.0f candidates=%d legacy_refreshed=%d",
             (time.perf_counter() - scan_started) * 1000, embedding_ms, len(people), legacy_refreshed
@@ -588,6 +617,118 @@ def kiosk_identify():
     finally:
         if live_path and os.path.exists(live_path):
             os.remove(live_path)
+        if attendance_photo_path and not keep_attendance_photo and os.path.exists(attendance_photo_path):
+            os.remove(attendance_photo_path)
+        if keep_attendance_photo and previous_attendance_photo_path:
+            old_path = os.path.abspath(previous_attendance_photo_path)
+            photo_root = os.path.abspath(ATTENDANCE_PHOTO_DIR)
+            if os.path.commonpath([photo_root, old_path]) == photo_root and os.path.isfile(old_path):
+                try:
+                    os.remove(old_path)
+                except OSError:
+                    app.logger.exception("Could not remove the previous worker attendance photo")
+
+@app.get("/api/admin/members/<person_id>/photo")
+@admin_required
+def admin_member_photo(person_id):
+    with connect() as c:
+        row = c.execute("SELECT face_path,latest_photo_path FROM people WHERE id=? AND org_id=?",
+                        (person_id, session["org_id"])).fetchone()
+    if not row or not row["face_path"]:
+        return jsonify(error="Member photo not found."), 404
+    root = os.path.abspath(ATTENDANCE_PHOTO_DIR if row["latest_photo_path"] else FACE_DIR)
+    candidate = os.path.abspath(row["latest_photo_path"] or row["face_path"])
+    if os.path.commonpath([root, candidate]) != root or not os.path.isfile(candidate):
+        return jsonify(error="Member photo is unavailable."), 404
+    response = send_file(candidate, mimetype="image/jpeg", max_age=0)
+    response.headers["Cache-Control"] = "private, no-store"
+    return response
+
+@app.get("/api/admin/payments")
+@admin_required
+def admin_payments():
+    with connect() as c:
+        people = c.execute("""
+            SELECT p.id,p.full_name,p.member_code,p.fee_paise,
+                   COALESCE(SUM(pm.amount_paise),0) AS paid_paise,
+                   COUNT(pm.id) AS payment_count
+            FROM people p LEFT JOIN payments pm ON pm.person_id=p.id AND pm.org_id=p.org_id
+            WHERE p.org_id=? GROUP BY p.id ORDER BY p.full_name COLLATE NOCASE
+        """, (session["org_id"],)).fetchall()
+        history = c.execute("""
+            SELECT pm.id,pm.person_id,pm.amount_paise,pm.paid_at,pm.method,pm.note,
+                   p.full_name,p.member_code
+            FROM payments pm JOIN people p ON p.id=pm.person_id
+            WHERE pm.org_id=? ORDER BY pm.paid_at DESC LIMIT 300
+        """, (session["org_id"],)).fetchall()
+    members=[]
+    for row in people:
+        item=dict(row)
+        item["balance_paise"]=max(0,item["fee_paise"]-item["paid_paise"])
+        item["status"]="Not set" if item["fee_paise"]==0 else ("Paid" if item["balance_paise"]==0 else ("Partially paid" if item["paid_paise"] else "Pending"))
+        item["photo_url"]=url_for("admin_member_photo",person_id=item["id"])
+        members.append(item)
+    total_fee=sum(x["fee_paise"] for x in members)
+    total_paid=sum(x["paid_paise"] for x in members)
+    return jsonify(members=members,history=[dict(x) for x in history],
+                   totals={"fee_paise":total_fee,"paid_paise":total_paid,
+                           "balance_paise":max(0,total_fee-total_paid),
+                           "paid_members":sum(1 for x in members if x["fee_paise"] and x["balance_paise"]==0),
+                           "pending_members":sum(1 for x in members if x["balance_paise"]>0)})
+
+@app.put("/api/admin/members/<person_id>/fee")
+@admin_required
+def set_member_fee(person_id):
+    data=request.get_json(silent=True) or {}
+    try:
+        amount=Decimal(str(data.get("fee",""))).quantize(Decimal("0.01"))
+        if not amount.is_finite() or amount < 0 or amount > Decimal("100000000"):
+            raise InvalidOperation()
+        fee_paise=int(amount*100)
+    except (InvalidOperation,ValueError,TypeError):
+        return jsonify(error="Enter a valid fee amount in rupees."),400
+    with connect() as c:
+        person=c.execute("SELECT id FROM people WHERE id=? AND org_id=?",
+                         (person_id,session["org_id"])).fetchone()
+        if not person:
+            return jsonify(error="Worker not found."),404
+        paid=c.execute("SELECT COALESCE(SUM(amount_paise),0) FROM payments WHERE person_id=? AND org_id=?",
+                       (person_id,session["org_id"])).fetchone()[0]
+        if fee_paise < paid:
+            return jsonify(error="Fee cannot be lower than the amount already paid."),400
+        c.execute("UPDATE people SET fee_paise=? WHERE id=? AND org_id=?",
+                  (fee_paise,person_id,session["org_id"]))
+    return jsonify(message="Worker fee updated.",fee_paise=fee_paise)
+
+@app.post("/api/admin/members/<person_id>/payments")
+@admin_required
+def add_member_payment(person_id):
+    data=request.get_json(silent=True) or {}
+    try:
+        amount=Decimal(str(data.get("amount",""))).quantize(Decimal("0.01"))
+        if not amount.is_finite() or amount <= 0 or amount > Decimal("100000000"):
+            raise InvalidOperation()
+        amount_paise=int(amount*100)
+    except (InvalidOperation,ValueError,TypeError):
+        return jsonify(error="Enter a valid payment amount in rupees."),400
+    method=(data.get("method") or "Other").strip()
+    if method not in ("Cash","UPI","Bank transfer","Card","Other"):
+        return jsonify(error="Choose a valid payment method."),400
+    note=(data.get("note") or "").strip()[:200]
+    with connect() as c:
+        person=c.execute("SELECT id,fee_paise FROM people WHERE id=? AND org_id=?",
+                         (person_id,session["org_id"])).fetchone()
+        if not person:
+            return jsonify(error="Worker not found."),404
+        paid=c.execute("SELECT COALESCE(SUM(amount_paise),0) FROM payments WHERE person_id=? AND org_id=?",
+                       (person_id,session["org_id"])).fetchone()[0]
+        if person["fee_paise"]<=0:
+            return jsonify(error="Set this worker's total fee before recording a payment."),400
+        if amount_paise > person["fee_paise"]-paid:
+            return jsonify(error="Payment is greater than the remaining balance."),400
+        c.execute("INSERT INTO payments(person_id,org_id,amount_paise,paid_at,method,note) VALUES(?,?,?,?,?,?)",
+                  (person_id,session["org_id"],amount_paise,datetime.now(IST).isoformat(timespec="seconds"),method,note))
+    return jsonify(message="Payment recorded.")
 
 @app.get("/api/admin/report")
 @admin_required
@@ -828,20 +969,24 @@ def super_admin_delete_organization(org_id):
             return jsonify(error="Organisation not found."), 404
         if confirm_name != org["name"]:
             return jsonify(error="The organisation name confirmation does not match."), 400
-        face_paths = [r["face_path"] for r in c.execute(
-            "SELECT face_path FROM people WHERE org_id=?", (org_id,)).fetchall()]
+        member_files = [(r["face_path"], r["latest_photo_path"]) for r in c.execute(
+            "SELECT face_path,latest_photo_path FROM people WHERE org_id=?", (org_id,)).fetchall()]
         logo_filename = org["logo_filename"]
         # Foreign-key cascades delete the admin, members and attendance rows.
         c.execute("DELETE FROM organizations WHERE id=?", (org_id,))
 
     # Delete only files inside the application's own managed directories.
-    for stored_path in face_paths:
-        candidate = os.path.abspath(stored_path)
-        if os.path.commonpath([FACE_DIR, candidate]) == FACE_DIR and os.path.isfile(candidate):
-            try:
-                os.remove(candidate)
-            except OSError:
-                app.logger.exception("Could not remove an organisation face image")
+    for face_path, latest_photo_path in member_files:
+        for stored_path, managed_dir in ((face_path, FACE_DIR), (latest_photo_path, ATTENDANCE_PHOTO_DIR)):
+            if not stored_path:
+                continue
+            candidate = os.path.abspath(stored_path)
+            root = os.path.abspath(managed_dir)
+            if os.path.commonpath([root, candidate]) == root and os.path.isfile(candidate):
+                try:
+                    os.remove(candidate)
+                except OSError:
+                    app.logger.exception("Could not remove an organisation member photo")
     if logo_filename:
         candidate = os.path.abspath(os.path.join(LOGO_DIR, os.path.basename(logo_filename)))
         if os.path.commonpath([LOGO_DIR, candidate]) == LOGO_DIR and os.path.isfile(candidate):
