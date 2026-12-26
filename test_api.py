@@ -81,6 +81,67 @@ class ApiSmokeTests(unittest.TestCase):
         passed, _ = attendance_app.verify_face_liveness("frame.jpg")
         self.assertFalse(passed)
 
+    def test_member_enrollment_requires_server_liveness(self):
+        signup = self.client.post("/api/org/signup", json={
+            "org_name": "Enrollment Org",
+            "email": "enroll@example.com",
+            "password": "StrongPassword123"
+        })
+        self.assertEqual(signup.status_code, 200)
+        attendance_app.DeepFace.extract_faces.return_value = [
+            {"is_real": True, "antispoof_score": 0.97}
+        ]
+        attendance_app.DeepFace.represent.return_value = [{"embedding": [1.0, 0.0]}]
+        image = io.BytesIO()
+        Image.new("RGB", (160, 120), (100, 120, 140)).save(image, format="JPEG")
+        image.seek(0)
+        response = self.client.post("/api/admin/members", data={
+            "full_name": "Live Member",
+            "member_code": "LIVE-1",
+            "face": (image, "face.jpg")
+        }, content_type="multipart/form-data")
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.get_json()["liveness_passed"])
+
+        attendance_app.DeepFace.extract_faces.return_value = [
+            {"is_real": False, "antispoof_score": 0.05}
+        ]
+        image = io.BytesIO()
+        Image.new("RGB", (160, 120), (100, 120, 140)).save(image, format="JPEG")
+        image.seek(0)
+        rejected = self.client.post("/api/admin/members", data={
+            "full_name": "Spoof Attempt",
+            "member_code": "SPOOF-1",
+            "face": (image, "face.jpg")
+        }, content_type="multipart/form-data")
+        self.assertEqual(rejected.status_code, 403)
+        self.assertEqual(rejected.get_json()["status"], "liveness_failed")
+        with attendance_app.connect() as conn:
+            count = conn.execute("SELECT COUNT(*) FROM people").fetchone()[0]
+        self.assertEqual(count, 1)
+
+    def test_member_enrollment_fails_closed_when_liveness_unavailable(self):
+        self.client.post("/api/org/signup", json={
+            "org_name": "Unavailable Org",
+            "email": "unavailable@example.com",
+            "password": "StrongPassword123"
+        })
+        attendance_app.DeepFace.extract_faces.side_effect = RuntimeError("model unavailable")
+        image = io.BytesIO()
+        Image.new("RGB", (160, 120), (100, 120, 140)).save(image, format="JPEG")
+        image.seek(0)
+        response = self.client.post("/api/admin/members", data={
+            "full_name": "No Enroll",
+            "member_code": "NO-1",
+            "face": (image, "face.jpg")
+        }, content_type="multipart/form-data")
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.get_json()["status"], "liveness_unavailable")
+        with attendance_app.connect() as conn:
+            count = conn.execute("SELECT COUNT(*) FROM people").fetchone()[0]
+        self.assertEqual(count, 0)
+        attendance_app.DeepFace.extract_faces.side_effect = None
+
     def test_face_embedding_cosine_match(self):
         distance = attendance_app.cosine_distance([1.0, 0.0], [1.0, 0.0])
         self.assertAlmostEqual(distance, 0.0)
