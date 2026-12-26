@@ -7,7 +7,7 @@ async function startFaceGuide(video){
   stopFaceGuideLoop();
   const oval=$("scanOval"),guide=$("scanGuideText"),frame=oval?.closest(".camera-frame");
   if(!oval||!guide||!frame)return;
-  frame.classList.remove("face-good","face-bad");
+  frame.classList.remove("face-good","face-bad","face-aligned","face-checking");
   kioskFaceAligned=false;syncAutoScanning();
   guide.textContent="LOADING FACE POSITION GUIDE";
   try{
@@ -32,12 +32,13 @@ async function startFaceGuide(video){
             const fw=b.width/w,fh=b.height/h;
             good=cx>=.36&&cx<=.64&&cy>=.30&&cy<=.70&&fw>=.16&&fw<=.48&&fh>=.25&&fh<=.76;
           }
-          frame.classList.toggle("face-good",good);
-          frame.classList.toggle("face-bad",!good);
-          kioskFaceAligned=good;syncAutoScanning();
-          guide.textContent=faces.length>1?"ONLY ONE FACE IN FRAME":faces.length===0?"NO FACE DETECTED · MOVE INTO FRAME":good?"GOOD POSITION · HOLD STILL":"ADJUST FACE · CENTER AND MOVE CLOSER";
+          kioskFaceAligned=good;
+          if(!good){frame.classList.remove("face-good","face-checking","face-aligned");frame.classList.add("face-bad");}
+          else if(!frame.classList.contains("face-good")&&!frame.classList.contains("face-checking")){frame.classList.remove("face-bad");frame.classList.add("face-aligned");}
+          syncAutoScanning();
+          if(!frame.classList.contains("face-good")&&!frame.classList.contains("face-checking"))guide.textContent=faces.length>1?"ONLY ONE FACE IN FRAME":faces.length===0?"NO FACE DETECTED · MOVE INTO FRAME":good?"POSITION GOOD · CHECKING LIVENESS":"ADJUST FACE · CENTER AND MOVE CLOSER";
         }catch(e){
-          frame.classList.remove("face-good");frame.classList.add("face-bad");
+          frame.classList.remove("face-good","face-checking","face-aligned");frame.classList.add("face-bad");
           guide.textContent="FACE POSITION CHECK UNAVAILABLE";
         }
       }
@@ -45,7 +46,7 @@ async function startFaceGuide(video){
     };
     faceGuideFrame=requestAnimationFrame(tick);
   }catch(e){
-    faceGuideReady=false;kioskFaceAligned=false;syncAutoScanning();frame.classList.remove("face-good");frame.classList.add("face-bad");
+    faceGuideReady=false;kioskFaceAligned=false;syncAutoScanning();frame.classList.remove("face-good","face-checking","face-aligned");frame.classList.add("face-bad");
     guide.textContent="FACE GUIDE UNAVAILABLE · USE FRAME MANUALLY";
     console.warn("Face positioning guide could not load:",e);
   }
@@ -74,7 +75,12 @@ function stopAutoKiosk(message="Automatic scanning stopped."){kioskAutoEnabled=f
 function syncAutoScanning(){const ready=kioskAutoEnabled&&kioskFaceAligned&&!!kioskStream&&!!$("kioskOrg").value.trim();if(!ready){if(kioskTimer){clearInterval(kioskTimer);kioskTimer=null}return;}if(!kioskTimer){$("kioskMsg").textContent="Face aligned. Scanning automatically…";kioskScanOnce();kioskTimer=setInterval(kioskScanOnce,3000);}}
 $("cameraFlip").onclick=async()=>{try{if(kioskStream)kioskStream.getTracks().forEach(t=>t.stop());kioskFacing=kioskFacing==="environment"?"user":"environment";kioskStream=await startCam("kioskVideo",kioskFacing);$("cameraFlip").textContent=kioskFacing==="environment"?"Use front camera":"Use rear camera";kioskAutoEnabled=true;$("kioskMsg").textContent="Camera switched. Center one face in the green guide to scan automatically.";syncAutoScanning()}catch(e){$("kioskMsg").textContent=cameraError(e)}};
 $("kioskCamera").onclick=async()=>{try{if(kioskStream)kioskStream.getTracks().forEach(t=>t.stop());kioskStream=await startCam("kioskVideo",kioskFacing);kioskAutoEnabled=true;$("kioskMsg").textContent="Camera ready. Center one face in the green guide to scan automatically.";syncAutoScanning()}catch(e){$("kioskMsg").textContent=cameraError(e)}};
-async function kioskScanOnce(){if(kioskBusy||!kioskAutoEnabled)return;kioskBusy=true;try{const code=$("kioskOrg").value.trim();if(!code)throw Error("Enter the organization code.");const f=new FormData();f.append("org_code",code);f.append("face",await snap($("kioskVideo")),"kiosk.jpg");const r=await fetch("/api/kiosk/identify",{method:"POST",body:f});const d=await r.json();if(!r.ok)throw Error(d.error||"Kiosk scan failed.");if(d.status==="success"){const time=new Date(d.marked_at).toLocaleTimeString("en-IN",{timeZone:"Asia/Kolkata"});const fullName=String(d.member||"").trim();const firstName=fullName.split(/\s+/)[0]||"there";$("kioskMsg").textContent="✓ "+d.event_label+": "+fullName+" · "+time+" IST";showKioskSuccess(firstName);return}else if(d.status==="already_completed"||d.status==="already_marked"){$("kioskMsg").textContent=(d.message||"Attendance already recorded.")+(d.member?" · "+d.member:"")+" Move out of frame for the next person.";return}else{$("kioskMsg").textContent=d.message||"No match. Keep one face centered and try again."}}catch(e){$("kioskMsg").textContent=e.message;if(e.message.includes("Enter the organization code"))stopAutoKiosk(e.message)}finally{kioskBusy=false}}
+async function kioskScanOnce(){if(kioskBusy||!kioskAutoEnabled)return;kioskBusy=true;const frame=$("kioskVideo")?.closest(".camera-frame");const guide=$("scanGuideText");try{if(frame&&kioskFaceAligned){frame.classList.remove("face-good","face-aligned");frame.classList.add("face-checking");if(guide)guide.textContent="SERVER CHECKING LIVENESS…";}const code=$("kioskOrg").value.trim();if(!code)throw Error("Enter the organization code.");const f=new FormData();f.append("org_code",code);f.append("face",await snap($("kioskVideo")),"kiosk.jpg");const r=await fetch("/api/kiosk/identify",{method:"POST",body:f});const d=await r.json();
+if(d.liveness_passed===true&&frame){frame.classList.remove("face-checking","face-aligned","face-bad");frame.classList.add("face-good");if(guide)guide.textContent="LIVE FACE VERIFIED · IDENTITY CHECK";}
+if(d.status==="liveness_failed"){if(frame){frame.classList.remove("face-good","face-checking","face-aligned");frame.classList.add("face-bad");}if(guide)guide.textContent="LIVENESS FAILED · NO ATTENDANCE";$("kioskMsg").textContent=d.message||"Live-face verification failed.";return;}
+if(d.status==="liveness_unavailable"){if(frame){frame.classList.remove("face-good","face-checking","face-aligned");frame.classList.add("face-bad");}if(guide)guide.textContent="LIVENESS CHECK UNAVAILABLE";$("kioskMsg").textContent=d.error||"Liveness verification unavailable. Attendance was not recorded.";return;}
+if(!r.ok)throw Error(d.error||"Kiosk scan failed.");
+if(d.status==="success"){const time=new Date(d.marked_at).toLocaleTimeString("en-IN",{timeZone:"Asia/Kolkata"});const fullName=String(d.member||"").trim();const firstName=fullName.split(/\s+/)[0]||"there";$("kioskMsg").textContent="✓ "+d.event_label+": "+fullName+" · "+time+" IST";showKioskSuccess(firstName);return}else if(d.status==="already_completed"||d.status==="already_marked"){$("kioskMsg").textContent=(d.message||"Attendance already recorded.")+(d.member?" · "+d.member:"")+" Move out of frame for the next person.";return}else{$("kioskMsg").textContent=d.message||"No match. Keep one face centered and try again."}}catch(e){if(frame){frame.classList.remove("face-good","face-checking");if(kioskFaceAligned)frame.classList.add("face-aligned");}if(guide&&kioskFaceAligned)guide.textContent="POSITION GOOD · SERVER CHECK REQUIRED";$("kioskMsg").textContent=e.message;if(e.message.includes("Enter the organization code"))stopAutoKiosk(e.message)}finally{kioskBusy=false}}
 
 async function loadOrganizationBranding(){const code=$("kioskOrg").value.trim();if(!code){document.documentElement.style.setProperty("--org-bg-image","none");return;}try{const r=await fetch("/api/org/branding?code="+encodeURIComponent(code));const d=await r.json();if(!r.ok)throw Error(d.error);document.documentElement.style.setProperty("--org-bg-image",d.logo_url?'url("'+d.logo_url.replace(/["\\\\]/g,"")+'")':"none");}catch(e){document.documentElement.style.setProperty("--org-bg-image","none");}}
 $("kioskOrg").addEventListener("change",()=>{loadOrganizationBranding();syncAutoScanning()});
