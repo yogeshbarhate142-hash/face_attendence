@@ -736,14 +736,15 @@ def super_admin_stats():
               (SELECT COUNT(*) FROM organizations WHERE substr(created_at,1,7)=?) AS new_this_month
         """, (now.strftime("%Y-%m"),)).fetchone()
         orgs = c.execute("""
-            SELECT o.id, o.name, o.created_at,
+            SELECT o.id, o.name, o.code, o.created_at, ad.email AS admin_email,
                    COUNT(DISTINCT p.id) AS member_count,
                    COUNT(DISTINCT a.id) AS attendance_count,
                    MAX(a.marked_at) AS last_activity
             FROM organizations o
+            LEFT JOIN admins ad ON ad.org_id=o.id
             LEFT JOIN people p ON p.org_id=o.id
             LEFT JOIN attendance a ON a.org_id=o.id
-            GROUP BY o.id, o.name, o.created_at
+            GROUP BY o.id, o.name, o.code, o.created_at, ad.email
             ORDER BY o.created_at DESC
             LIMIT 100
         """).fetchall()
@@ -763,6 +764,75 @@ def super_admin_stats():
         generated_at=now.isoformat(),
         organizations_limit=100
     )
+
+
+@app.get("/api/superadmin/organizations/<org_id>")
+@super_admin_required
+def super_admin_organization_detail(org_id):
+    """Expose contact, member and attendance data, never biometric material."""
+    with connect() as c:
+        org = c.execute("""SELECT o.id,o.name,o.code,o.created_at,ad.email AS admin_email
+                           FROM organizations o LEFT JOIN admins ad ON ad.org_id=o.id
+                           WHERE o.id=?""", (org_id,)).fetchone()
+        if not org:
+            return jsonify(error="Organisation not found."), 404
+        members = c.execute("""SELECT p.id,p.full_name,p.member_code,p.created_at,
+                                      COUNT(a.id) AS attendance_count,MAX(a.marked_at) AS last_activity
+                               FROM people p LEFT JOIN attendance a
+                                 ON a.person_id=p.id AND a.org_id=p.org_id
+                               WHERE p.org_id=?
+                               GROUP BY p.id,p.full_name,p.member_code,p.created_at
+                               ORDER BY p.full_name COLLATE NOCASE""", (org_id,)).fetchall()
+        events = c.execute("""SELECT person_id,event_type,marked_at FROM attendance
+                              WHERE org_id=? ORDER BY marked_at DESC LIMIT 1000""", (org_id,)).fetchall()
+    by_person = {}
+    for event in events:
+        by_person.setdefault(event["person_id"], []).append({
+            "event_type": event["event_type"], "marked_at": event["marked_at"]
+        })
+    result_members = []
+    for member in members:
+        item = dict(member)
+        item["attendance_records"] = by_person.get(member["id"], [])
+        result_members.append(item)
+    return jsonify(organization=dict(org), members=result_members)
+
+
+@app.delete("/api/superadmin/organizations/<org_id>")
+@super_admin_required
+def super_admin_delete_organization(org_id):
+    """Permanently delete one organisation and all linked records and files."""
+    data = request.get_json(silent=True) or {}
+    confirm_name = (data.get("confirm_name") or "").strip()
+    with connect() as c:
+        org = c.execute("SELECT id,name,logo_filename FROM organizations WHERE id=?",
+                        (org_id,)).fetchone()
+        if not org:
+            return jsonify(error="Organisation not found."), 404
+        if confirm_name != org["name"]:
+            return jsonify(error="The organisation name confirmation does not match."), 400
+        face_paths = [r["face_path"] for r in c.execute(
+            "SELECT face_path FROM people WHERE org_id=?", (org_id,)).fetchall()]
+        logo_filename = org["logo_filename"]
+        # Foreign-key cascades delete the admin, members and attendance rows.
+        c.execute("DELETE FROM organizations WHERE id=?", (org_id,))
+
+    # Delete only files inside the application's own managed directories.
+    for stored_path in face_paths:
+        candidate = os.path.abspath(stored_path)
+        if os.path.commonpath([FACE_DIR, candidate]) == FACE_DIR and os.path.isfile(candidate):
+            try:
+                os.remove(candidate)
+            except OSError:
+                app.logger.exception("Could not remove an organisation face image")
+    if logo_filename:
+        candidate = os.path.abspath(os.path.join(LOGO_DIR, os.path.basename(logo_filename)))
+        if os.path.commonpath([LOGO_DIR, candidate]) == LOGO_DIR and os.path.isfile(candidate):
+            try:
+                os.remove(candidate)
+            except OSError:
+                app.logger.exception("Could not remove an organisation logo")
+    return jsonify(message="Organisation and all associated member and attendance records were permanently deleted.")
 
 
 @app.after_request
