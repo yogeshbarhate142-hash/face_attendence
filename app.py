@@ -196,7 +196,7 @@ def org_signup():
     code = secrets.token_urlsafe(6).replace("-", "").replace("_", "").upper()[:8]
     try:
         with connect() as c:
-            c.execute("INSERT INTO organizations VALUES(?,?,?,?)",
+            c.execute("INSERT INTO organizations (id,name,code,created_at) VALUES(?,?,?,?)",
                       (org_id, name, code, datetime.now(timezone.utc).isoformat()))
             c.execute("INSERT INTO admins VALUES(?,?,?,?)",
                       (admin_id, org_id, email, generate_password_hash(password)))
@@ -238,7 +238,7 @@ def admin_logout():
 @admin_required
 def admin_me():
     with connect() as c:
-        org = c.execute("SELECT name, code FROM organizations WHERE id=?", (session["org_id"],)).fetchone()
+        org = c.execute("SELECT name, code, logo_filename FROM organizations WHERE id=?", (session["org_id"],)).fetchone()
     return jsonify(organization={**dict(org), "logo_url": url_for("static", filename="org_logos/" + org["logo_filename"]) if org["logo_filename"] else None})
 
 @app.get("/api/org/branding")
