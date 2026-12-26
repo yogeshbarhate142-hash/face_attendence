@@ -339,6 +339,7 @@ def add_member():
         return jsonify(error="Face camera capture is required."), 400
 
     path = None
+    keep_enrolled_image = False
     try:
         path = save_image(face_file)
         # Enrollment uses the same server-side anti-spoof gate as kiosk attendance.
@@ -360,6 +361,7 @@ def add_member():
                          VALUES(?,?,?,?,?,?,?,?)""",
                       (person_id, session["org_id"], name, member_code, path,
                        datetime.now(timezone.utc).isoformat(), json.dumps(embedding), MODEL))
+        keep_enrolled_image = True
         return jsonify(status="success", liveness_passed=True, message="Live face verified. Member enrolled.",
                        member_id=person_id, antispoof_score=antispoof_score)
     except sqlite3.IntegrityError:
@@ -370,7 +372,7 @@ def add_member():
         app.logger.exception("Member enrollment failed")
         return jsonify(error="Could not enroll face. Use a clear, front-facing image."), 400
     finally:
-        if path and os.path.exists(path):
+        if path and not keep_enrolled_image and os.path.exists(path):
             os.remove(path)
 
 # Basic rate limiting for attendance attempts
