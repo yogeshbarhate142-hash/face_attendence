@@ -106,7 +106,7 @@ def init_db():
             paid_at TEXT NOT NULL, method TEXT NOT NULL DEFAULT 'Other', note TEXT,
             FOREIGN KEY(person_id) REFERENCES people(id) ON DELETE CASCADE,
             FOREIGN KEY(org_id) REFERENCES organizations(id) ON DELETE CASCADE
-        )")
+        )""")
 init_db()
 def admin_required(fn):
     @wraps(fn)
