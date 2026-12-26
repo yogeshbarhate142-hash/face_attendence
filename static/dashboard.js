@@ -11,8 +11,38 @@ $("login").onclick=async()=>{try{await postJSON("/api/admin/login",{email:$("log
 $("logout").onclick=async()=>{await postJSON("/api/admin/logout",{});location.reload()};
 $("enrollCamera").onclick=async()=>{try{enrollStream=await startCam("enrollVideo");$("enrollMsg").textContent="Camera ready."}catch(e){$("enrollMsg").textContent=e.message}};
 $("enroll").onclick=async()=>{try{if(!enrollStream)throw Error("Enable camera first.");const f=new FormData();f.append("full_name",$("memberName").value);f.append("member_code",$("memberCode").value);f.append("face",await snap($("enrollVideo")),"face.jpg");const r=await fetch("/api/admin/members",{method:"POST",body:f});const d=await r.json();if(!r.ok)throw Error(d.error);$("enrollMsg").textContent=d.message+" Member ID: "+d.member_id;loadReport()}catch(e){$("enrollMsg").textContent=e.message}};
-async function loadReport(){try{const r=await fetch("/api/admin/report");if(!r.ok)return;const d=await r.json();$("memberCount").textContent=d.member_count+" enrolled members";$("records").innerHTML="";if(!d.records.length){$("records").textContent="No attendance records yet.";return}d.records.forEach(x=>{const row=document.createElement("div");row.className="record";const a=document.createElement("b");a.textContent=x.full_name+" · "+x.member_code;const b=document.createElement("span");b.textContent=(x.event_type==="CHECK_IN"?"IN · ":"OUT · ")+new Date(x.marked_at).toLocaleString("en-IN",{timeZone:"Asia/Kolkata"});row.append(a,b);$("records").append(row)})}catch(e){}}
-$("refresh").onclick=loadReport;refreshSession();
+function fmtHours(seconds){const mins=Math.floor((seconds||0)/60);return Math.floor(mins/60)+"h "+String(mins%60).padStart(2,"0")+"m"}
+function cell(row,value){const td=document.createElement("td");td.textContent=value??"—";row.append(td);return td}
+async function loadReport(){
+ try{
+  const params=new URLSearchParams();
+  if($("workStart").value)params.set("start_date",$("workStart").value);
+  if($("workEnd").value)params.set("end_date",$("workEnd").value);
+  if($("workEmployee").value)params.set("person_id",$("workEmployee").value);
+  const r=await fetch("/api/admin/work-hours?"+params.toString());
+  const d=await r.json();if(!r.ok)throw Error(d.error||"Could not load work-hours report.");
+  $("memberCount").textContent=d.employees.length+" employees in this view";
+  const select=$("workEmployee"), chosen=select.value;
+  const options=d.employees.map(p=>({id:p.person_id,name:p.full_name+" · "+p.member_code}));
+  if(!chosen||!options.some(p=>p.id===chosen)){
+   select.innerHTML='<option value="">All employees</option>';
+   options.forEach(p=>{const o=document.createElement("option");o.value=p.id;o.textContent=p.name;select.append(o)});
+   select.value=chosen&&options.some(p=>p.id===chosen)?chosen:"";
+  }
+  const summary=$("workSummary");summary.replaceChildren();
+  if(!d.employees.length){const tr=document.createElement("tr");cell(tr,"No employees found for this selection.").colSpan=5;summary.append(tr)}
+  d.employees.forEach(p=>{const tr=document.createElement("tr");cell(tr,p.full_name+" · "+p.member_code);cell(tr,p.days_worked);cell(tr,p.completed_days);cell(tr,fmtHours(p.total_seconds));cell(tr,p.incomplete_days);summary.append(tr)});
+  const days=$("workDays");days.replaceChildren();
+  if(!d.days.length){const tr=document.createElement("tr");cell(tr,"No attendance records in this date range.").colSpan=6;days.append(tr)}
+  d.days.forEach(p=>{const tr=document.createElement("tr");cell(tr,p.date);cell(tr,p.full_name+" · "+p.member_code);cell(tr,p.check_in);cell(tr,p.check_out);cell(tr,p.status==="complete"?fmtHours(p.worked_seconds):"—");cell(tr,p.status==="complete"?"Complete":p.status==="incomplete"?"Incomplete":"No check-in");days.append(tr)});
+  $("workReportMsg").textContent=d.days.some(x=>x.status==="incomplete")?"Incomplete days are excluded from total hours until both check-in and check-out exist.":"All displayed attendance days are paired.";
+ }catch(e){$("workReportMsg").textContent=e.message}
+}
+$("refresh").onclick=loadReport;
+$("applyWorkFilters").onclick=loadReport;
+$("workEmployee").onchange=loadReport;
+(function initWorkDates(){const now=new Date();const localDate=d=>{const x=new Date(d.getTime()-d.getTimezoneOffset()*60000);return x.toISOString().slice(0,10)};$("workStart").value=localDate(new Date(now.getFullYear(),now.getMonth(),1));$("workEnd").value=localDate(now)})();
+refreshSession();
 $("saveLogo").onclick=async()=>{try{const file=$("orgLogo").files[0];if(!file)throw Error("Choose a logo image first.");if(file.size>3*1024*1024)throw Error("Logo must be smaller than 3 MB.");const form=new FormData();form.append("logo",file);const r=await fetch("/api/admin/branding/logo",{method:"POST",body:form});const d=await r.json();if(!r.ok)throw Error(d.error||"Could not save logo.");applyOrgLogo(d.logo_url);$("brandingMsg").textContent=d.message;$("orgLogo").value=""}catch(e){$("brandingMsg").textContent=e.message}};
 $("removeLogo").onclick=async()=>{try{const r=await fetch("/api/admin/branding/logo",{method:"DELETE"});const d=await r.json();if(!r.ok)throw Error(d.error||"Could not remove logo.");applyOrgLogo(null);$("brandingMsg").textContent=d.message;$("orgLogo").value=""}catch(e){$("brandingMsg").textContent=e.message}};
 $("orgLogo").onchange=()=>{const file=$("orgLogo").files[0];if(!file)return;const url=URL.createObjectURL(file);const preview=$("brandPreview");preview.style.backgroundImage='url("'+url+'")';preview.classList.add("has-logo");preview.innerHTML="";};
