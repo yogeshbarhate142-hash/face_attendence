@@ -153,6 +153,24 @@ def get_face_embedding(path):
     return [float(v) for v in embedding]
 
 
+def verify_face_liveness(image_path):
+    """Run DeepFace FasNet anti-spoofing on the server; fail closed."""
+    faces = DeepFace.extract_faces(
+        img_path=image_path,
+        detector_backend="opencv",
+        enforce_detection=True,
+        align=True,
+        anti_spoofing=True,
+        max_faces=2,
+    )
+    if len(faces) != 1:
+        return False, None
+    face = faces[0]
+    if face.get("is_real") is not True:
+        return False, face.get("antispoof_score")
+    return True, face.get("antispoof_score")
+
+
 def cosine_distance(left, right):
     if len(left) != len(right) or not left:
         return 1.0
@@ -411,6 +429,17 @@ def kiosk_identify():
     scan_started = time.perf_counter()
     try:
         live_path = save_image(request.files.get("face"))
+        # Never trust the browser's green alignment indicator as proof of liveness.
+        try:
+            is_live, _antispoof_score = verify_face_liveness(live_path)
+        except Exception:
+            app.logger.exception("Server-side liveness model failed")
+            return jsonify(status="liveness_unavailable", liveness_passed=False,
+                           error="Liveness verification is temporarily unavailable. Attendance was not recorded."), 503
+        if not is_live:
+            return jsonify(status="liveness_failed", liveness_passed=False,
+                           message="Live-face check failed. Remove the face from the camera and try again."), 403
+
         embedding_started = time.perf_counter()
         live_embedding = get_face_embedding(live_path)
         embedding_ms = (time.perf_counter() - embedding_started) * 1000
@@ -450,14 +479,14 @@ def kiosk_identify():
                 "Kiosk verification timing: total_ms=%.0f live_embedding_ms=%.0f candidates=%d legacy_refreshed=%d",
                 (time.perf_counter() - scan_started) * 1000, embedding_ms, len(people), legacy_refreshed
             )
-            return jsonify(status="no_match",
-                           message="Face not recognized. Please try again or ask an administrator."), 200
+            return jsonify(status="no_match", liveness_passed=True,
+                           message="Live face verified, but identity was not recognized. Please try again or ask an administrator."), 200
 
         matches.sort(key=lambda item: item[0])
         best_distance, best = matches[0]
         if len(matches) > 1 and abs(matches[1][0] - best_distance) < 0.03:
-            return jsonify(status="ambiguous",
-                           message="Identity is uncertain. Please try again or contact an administrator."), 200
+            return jsonify(status="ambiguous", liveness_passed=True,
+                           message="Live face verified, but identity is uncertain. Please try again or contact an administrator."), 200
 
         now = datetime.now(IST)
         day_start = now.replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
@@ -475,7 +504,7 @@ def kiosk_identify():
             elif events["event_type"] == "CHECK_IN":
                 event_type = "CHECK_OUT"
             else:
-                return jsonify(status="already_completed",
+                return jsonify(status="already_completed", liveness_passed=True,
                                message="Today's check-in and check-out are already recorded.",
                                member=best["full_name"]), 200
 
@@ -489,7 +518,7 @@ def kiosk_identify():
             (time.perf_counter() - scan_started) * 1000, embedding_ms, len(people), legacy_refreshed
         )
         label = "Check-in" if event_type == "CHECK_IN" else "Check-out"
-        return jsonify(status="success", event_type=event_type, event_label=label,
+        return jsonify(status="success", liveness_passed=True, event_type=event_type, event_label=label,
                        message=f"{label} recorded successfully.",
                        member=best["full_name"], marked_at=now_iso,
                        timezone="Asia/Kolkata")

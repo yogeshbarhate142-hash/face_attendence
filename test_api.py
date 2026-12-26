@@ -48,6 +48,40 @@ class ApiSmokeTests(unittest.TestCase):
             if os.path.exists(path):
                 os.remove(path)
 
+    def test_server_liveness_requires_exactly_one_real_face(self):
+        attendance_app.DeepFace.extract_faces.return_value = [
+            {"is_real": True, "antispoof_score": 0.98}
+        ]
+        passed, score = attendance_app.verify_face_liveness("frame.jpg")
+        self.assertTrue(passed)
+        self.assertEqual(score, 0.98)
+        attendance_app.DeepFace.extract_faces.assert_called_with(
+            img_path="frame.jpg",
+            detector_backend="opencv",
+            enforce_detection=True,
+            align=True,
+            anti_spoofing=True,
+            max_faces=2,
+        )
+
+        attendance_app.DeepFace.extract_faces.return_value = [
+            {"is_real": False, "antispoof_score": 0.12}
+        ]
+        passed, _ = attendance_app.verify_face_liveness("frame.jpg")
+        self.assertFalse(passed)
+
+        attendance_app.DeepFace.extract_faces.return_value = [
+            {"is_real": True}, {"is_real": True}
+        ]
+        passed, _ = attendance_app.verify_face_liveness("frame.jpg")
+        self.assertFalse(passed)
+
+        attendance_app.DeepFace.extract_faces.return_value = [
+            {"antispoof_score": 0.99}
+        ]
+        passed, _ = attendance_app.verify_face_liveness("frame.jpg")
+        self.assertFalse(passed)
+
     def test_face_embedding_cosine_match(self):
         distance = attendance_app.cosine_distance([1.0, 0.0], [1.0, 0.0])
         self.assertAlmostEqual(distance, 0.0)
