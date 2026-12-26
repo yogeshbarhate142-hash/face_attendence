@@ -1,5 +1,6 @@
 import os, sqlite3, uuid, secrets, hmac, json, math
 import time
+from contextlib import contextmanager
 from collections import defaultdict
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
@@ -15,7 +16,10 @@ FACE_DIR = os.path.join(BASE, "private_faces")
 os.makedirs(FACE_DIR, exist_ok=True)
 
 app = Flask(__name__)
-app.secret_key = os.environ.get("FLASK_SECRET_KEY") or secrets.token_hex(32)
+configured_secret = os.environ.get("FLASK_SECRET_KEY")
+if os.environ.get("APP_ENV", "").lower() == "production" and not configured_secret:
+    raise RuntimeError("FLASK_SECRET_KEY must be configured in production.")
+app.secret_key = configured_secret or secrets.token_hex(32)
 app.config["MAX_CONTENT_LENGTH"] = 5 * 1024 * 1024
 app.config["SESSION_COOKIE_HTTPONLY"] = True
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
@@ -23,11 +27,20 @@ app.config["SESSION_COOKIE_SECURE"] = os.environ.get("COOKIE_SECURE", "0") == "1
 MODEL = os.getenv("FACE_MODEL", "Facenet512")
 IST = ZoneInfo("Asia/Kolkata")
 
+@contextmanager
 def connect():
-    c = sqlite3.connect(DB_PATH)
+    """Yield a SQLite connection and always commit/rollback and close it."""
+    c = sqlite3.connect(DB_PATH, timeout=10)
     c.row_factory = sqlite3.Row
     c.execute("PRAGMA foreign_keys = ON")
-    return c
+    try:
+        yield c
+        c.commit()
+    except Exception:
+        c.rollback()
+        raise
+    finally:
+        c.close()
 
 def init_db():
     with connect() as c:
@@ -206,24 +219,9 @@ def reset_admin_page():
 
 @app.post("/api/admin/reset-password")
 def reset_admin_password():
-    data = request.get_json(silent=True) or {}
-    reset_key = os.environ.get("ADMIN_RESET_KEY", "")
-    supplied_key = data.get("reset_key") or ""
-    email = (data.get("email") or "").strip().lower()
-    new_password = data.get("new_password") or ""
-    if not reset_key:
-        return jsonify(error="Password recovery is not configured on the server."), 503
-    if not hmac.compare_digest(supplied_key, reset_key):
-        return jsonify(error="Invalid recovery key."), 403
-    if not email or len(new_password) < 12:
-        return jsonify(error="Enter the registered email and a password of at least 12 characters."), 400
-    with connect() as c:
-        row = c.execute("SELECT id FROM admins WHERE email=?", (email,)).fetchone()
-        if not row:
-            return jsonify(error="No admin account found for this email."), 404
-        c.execute("UPDATE admins SET password_hash=? WHERE email=?",
-                  (generate_password_hash(new_password), email))
-    return jsonify(message="Password updated. You can now sign in.")
+    # A shared static recovery key is not safe for account recovery.
+    # Keep the route disabled until a verified, expiring, one-time flow exists.
+    return jsonify(error="Password recovery is temporarily unavailable. Contact your organization operator."), 410
 
 @app.post("/api/admin/logout")
 def admin_logout():
@@ -426,6 +424,16 @@ def report():
                          (session["org_id"],)).fetchall()
         count = c.execute("SELECT COUNT(*) FROM people WHERE org_id=?", (session["org_id"],)).fetchone()[0]
     return jsonify(member_count=count, records=[dict(r) for r in rows])
+
+@app.after_request
+def add_security_headers(response):
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("Permissions-Policy", "camera=(self), microphone=(), geolocation=()")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    if request.is_secure:
+        response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+    return response
 
 @app.get("/health")
 def health():
